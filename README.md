@@ -1,0 +1,39 @@
+# honeycomb-wall
+
+A planner for a Honeycomb Storage Wall of arbitrary shape (an attic wall, say):
+draw the wall in 2D, get printable plates that follow its outline and accept
+the standard inserts, hooks and shelves.
+
+Rust, native and WebAssembly. No Node toolchain.
+
+## Layout
+
+- `hsw-core` — geometry with no UI and no dependencies: the standard's
+  dimensions (`dims`), the cell lattice (`hex`), STL reading (`stl`).
+
+## Commands
+
+```sh
+cargo test
+cargo clippy --all-targets
+```
+
+## Compatibility
+
+The dimensions in `hsw-core/src/dims.rs` are what make a plate compatible with
+the published accessories. `hsw-core/tests/reference.rs` re-measures every one
+of them from the original meshes in `hsw-core/tests/fixtures/`, and proves from
+the insert which face of a plate goes against the wall.
+
+Those three STL files are the work of the Honeycomb Storage Wall's designer
+([Printables model 152592](https://www.printables.com/model/152592)). Check
+that listing's licence before publishing this repository with them in it.
+
+## Roadmap
+
+0. Measured foundation: dimensions, lattice, reference tests. **Done.**
+1. 2D editor for the wall outline (egui): polygon, typed lengths, holes.
+2. The honeycomb inside the outline: whole, cut and outside cells.
+3. Splitting into plates that fit a printer bed.
+4. Watertight meshes, STL and 3MF export.
+5. 3D view, display only.

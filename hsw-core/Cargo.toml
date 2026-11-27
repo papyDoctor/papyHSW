@@ -1,0 +1,7 @@
+[package]
+name = "hsw-core"
+description = "Honeycomb Storage Wall geometry: lattice, plates, meshes. No UI, no I/O beyond bytes."
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
