@@ -207,6 +207,7 @@ mod tests {
             outline: wall.outline.iter().map(|&q| q + by).collect(),
             holes: vec![wall.holes[0].iter().map(|&q| q + by).collect()],
             lattice_origin: wall.lattice_origin + by,
+            bed: wall.bed,
         };
         let (here, there) = (Layout::of(&wall), Layout::of(&moved));
         assert_eq!(here.cells.len(), there.cells.len());

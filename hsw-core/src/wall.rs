@@ -19,6 +19,25 @@ pub struct Wall {
     /// edges cut.
     #[serde(default)]
     pub lattice_origin: Point,
+    /// The printer the plates must fit.
+    #[serde(default)]
+    pub bed: Bed,
+}
+
+/// The usable area of a printer's bed, in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bed {
+    pub width: f64,
+    pub depth: f64,
+}
+
+impl Default for Bed {
+    fn default() -> Self {
+        Bed {
+            width: 250.0,
+            depth: 250.0,
+        }
+    }
 }
 
 /// Names one ring of a wall.
@@ -52,6 +71,8 @@ pub enum LoadError {
     NewerVersion(u32),
     /// A ring has fewer than three points, or a coordinate is not finite.
     BadRing,
+    /// The printer bed has no size.
+    BadBed,
 }
 
 const FORMAT: &str = "honeycomb-wall";
@@ -78,6 +99,7 @@ impl Wall {
             outline,
             holes,
             lattice_origin: Point::default(),
+            bed: Bed::default(),
         }
     }
 
@@ -173,6 +195,11 @@ impl Wall {
         }
         let wall: Wall = serde_json::from_str(json).map_err(unreadable)?;
         let sound = |ring: &[Point]| ring.len() >= 3 && ring.iter().all(|p| finite(*p));
+        let bed = wall.bed;
+        let sized = |side: f64| side.is_finite() && side > 0.0;
+        if !(sized(bed.width) && sized(bed.depth)) {
+            return Err(LoadError::BadBed);
+        }
         if wall.rings().all(|(_, ring)| sound(ring)) && finite(wall.lattice_origin) {
             Ok(wall)
         } else {
@@ -317,6 +344,7 @@ mod tests {
     fn json_round_trips_exactly() {
         let mut wall = attic();
         wall.lattice_origin = p(3.25, -7.5);
+        wall.bed.depth = 210.0;
         let json = wall.to_json();
         assert_eq!(Wall::from_json(&json), Ok(wall));
         assert!(json.contains("\"format\": \"honeycomb-wall\""));
@@ -328,15 +356,23 @@ mod tests {
         let json = serde_json::to_string(&Wall::rectangle(2.0, 1.0)).unwrap();
         assert_eq!(
             json,
-            r#"{"outline":[[0.0,0.0],[2.0,0.0],[2.0,1.0],[0.0,1.0]],"holes":[],"lattice_origin":[0.0,0.0]}"#
+            r#"{"outline":[[0.0,0.0],[2.0,0.0],[2.0,1.0],[0.0,1.0]],"holes":[],"lattice_origin":[0.0,0.0],"bed":{"width":250.0,"depth":250.0}}"#
         );
     }
 
     #[test]
-    fn a_file_without_a_lattice_origin_gets_the_default() {
+    fn a_file_from_before_a_setting_existed_gets_its_default() {
         let json =
             r#"{"format":"honeycomb-wall","version":1,"outline":[[0,0],[2,0],[0,1]],"holes":[]}"#;
-        assert_eq!(Wall::from_json(json).unwrap().lattice_origin, p(0.0, 0.0));
+        let wall = Wall::from_json(json).unwrap();
+        assert_eq!(wall.lattice_origin, p(0.0, 0.0));
+        assert_eq!((wall.bed.width, wall.bed.depth), (250.0, 250.0));
+    }
+
+    #[test]
+    fn a_bed_without_a_size_is_refused() {
+        let json = r#"{"format":"honeycomb-wall","version":1,"outline":[[0,0],[2,0],[0,1]],"holes":[],"bed":{"width":0,"depth":250}}"#;
+        assert_eq!(Wall::from_json(json), Err(LoadError::BadBed));
     }
 
     #[test]

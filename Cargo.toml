@@ -5,3 +5,8 @@ members = ["hsw-core", "hsw-app"]
 [workspace.package]
 edition = "2024"
 version = "0.1.0"
+
+# The geometry is recomputed while a point is dragged: keep it quick in a
+# debug build too.
+[profile.dev.package.hsw-core]
+opt-level = 3

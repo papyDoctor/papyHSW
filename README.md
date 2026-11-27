@@ -10,7 +10,8 @@ Rust, native and WebAssembly. No Node toolchain.
 
 - `hsw-core` — geometry with no UI: the standard's dimensions (`dims`), the
   cell lattice (`hex`), polygons (`polygon`), the wall document and its JSON
-  file (`wall`), the cells a wall has and which of them it cuts (`layout`),
+  file (`wall`), the cells a wall has and which of them it cuts (`layout`), their split
+  into plates that fit a printer (`plates`),
   STL reading (`stl`).
 - `hsw-app` — the planner itself, in egui: one program for the desktop and
   for the browser.
@@ -42,6 +43,6 @@ that listing's licence before publishing this repository with them in it.
    **Done.**
 2. The honeycomb inside the outline: whole, cut and outside cells.
    **Done.**
-3. Splitting into plates that fit a printer bed.
+3. Splitting into plates that fit a printer bed. **Done.**
 4. Watertight meshes, STL and 3MF export.
 5. 3D view, display only.

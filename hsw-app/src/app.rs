@@ -1,6 +1,6 @@
 //! The planner's window: toolbar, drawing, inspector.
 
-use crate::canvas::{Canvas, millimetres};
+use crate::canvas::{Canvas, Scene, millimetres};
 use crate::files::Files;
 use crate::history::History;
 use crate::inspector::Inspector;
@@ -8,6 +8,7 @@ use crate::selection::{self, Selection};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use hsw_core::Point;
 use hsw_core::layout::Layout;
+use hsw_core::plates::{self, Plates};
 use hsw_core::wall::{LoadError, Problem, RingId, Wall, rectangle};
 
 /// Where the wall is kept between sessions.
@@ -31,10 +32,12 @@ pub struct App {
     files: Files,
     snap: f64,
     /// The honeycomb over `laid_out`, which is the wall as it was when the
-    /// cells were last worked out.
+    /// cells were last worked out, and the plates it is split into.
     layout: Layout,
+    plates: Option<Plates>,
     laid_out: Wall,
     show_honeycomb: bool,
+    show_plates: bool,
     /// The last thing that went wrong with a file.
     complaint: Option<String>,
 }
@@ -59,11 +62,14 @@ impl App {
         let wall = stored
             .and_then(|json| Wall::from_json(&json).ok())
             .unwrap_or_else(blank_wall);
+        let layout = Layout::of(&wall);
         Self {
             history: History::new(&wall),
-            layout: Layout::of(&wall),
+            plates: plates::split(&wall, &layout),
+            layout,
             laid_out: wall.clone(),
             show_honeycomb: true,
+            show_plates: true,
             wall,
             selection: None,
             canvas: Canvas::new(),
@@ -173,6 +179,9 @@ impl App {
                 self.canvas.frame_wall = true;
             }
             ui.checkbox(&mut self.show_honeycomb, "Nid d'abeille");
+            ui.add_enabled_ui(self.show_honeycomb, |ui| {
+                ui.checkbox(&mut self.show_plates, "Plaques");
+            });
             ui.separator();
             ui.label("Aimantation");
             egui::ComboBox::from_id_salt("snap")
@@ -213,10 +222,12 @@ impl eframe::App for App {
         let problems = self.wall.problems();
         if self.wall != self.laid_out {
             self.layout = Layout::of(&self.wall);
+            self.plates = plates::split(&self.wall, &self.layout);
             self.laid_out = self.wall.clone();
         }
         // A wall that crosses itself has no inside to put cells in.
         let honeycomb = problems.is_empty().then_some(&self.layout);
+        let plates = self.plates.as_ref().filter(|_| honeycomb.is_some());
         egui::Panel::right("inspector")
             .resizable(false)
             .exact_size(250.0)
@@ -228,20 +239,21 @@ impl eframe::App for App {
                     &mut self.selection,
                     &problems,
                     honeycomb,
+                    plates,
                 );
             });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 let faulty: Vec<RingId> = problems.iter().flat_map(rings_of).collect();
-                self.canvas.show(
-                    ui,
-                    &mut self.wall,
-                    &mut self.selection,
-                    self.snap,
-                    &faulty,
-                    honeycomb.filter(|_| self.show_honeycomb),
-                );
+                let scene = Scene {
+                    snap: self.snap,
+                    faulty: &faulty,
+                    honeycomb: honeycomb.filter(|_| self.show_honeycomb),
+                    plates: plates.filter(|_| self.show_plates),
+                };
+                self.canvas
+                    .show(ui, &mut self.wall, &mut self.selection, &scene);
             });
         if self.wall != self.laid_out {
             // What was drawn is already out of date.
@@ -274,6 +286,9 @@ fn explain(error: &LoadError) -> String {
         LoadError::NotAWall => "Ce fichier n'est pas un mur Honeycomb Wall.".to_owned(),
         LoadError::NewerVersion(version) => {
             format!("Ce fichier vient d'une version plus récente du programme (format {version}).")
+        }
+        LoadError::BadBed => {
+            "Ce fichier décrit un plateau d'impression sans dimensions.".to_owned()
         }
         LoadError::BadRing => "Ce fichier contient un contour de moins de trois points.".to_owned(),
     }

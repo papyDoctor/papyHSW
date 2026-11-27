@@ -6,6 +6,7 @@ use eframe::egui::{DragValue, Grid, Ui};
 use hsw_core::Point;
 use hsw_core::hex;
 use hsw_core::layout::{Kind, Layout};
+use hsw_core::plates::Plates;
 use hsw_core::polygon::{self, Bounds};
 use hsw_core::wall::{Problem, RingId, Wall};
 
@@ -39,9 +40,10 @@ impl Inspector {
         selection: &mut Option<Selection>,
         problems: &[Problem],
         honeycomb: Option<&Layout>,
+        plates: Option<&Plates>,
     ) {
         match *selection {
-            None => whole_wall(ui, wall, honeycomb),
+            None => whole_wall(ui, wall, honeycomb, plates),
             Some(Selection::Vertex(ring, i)) => vertex(ui, wall, ring, i),
             Some(Selection::Edge(ring, i)) => {
                 if let Some(new) = self.edge(ui, wall, ring, i) {
@@ -110,7 +112,7 @@ impl Inspector {
     }
 }
 
-fn whole_wall(ui: &mut Ui, wall: &mut Wall, honeycomb: Option<&Layout>) {
+fn whole_wall(ui: &mut Ui, wall: &mut Wall, honeycomb: Option<&Layout>, plates: Option<&Plates>) {
     ui.heading("Mur");
     ui.add_space(8.0);
     Grid::new("wall").num_columns(2).show(ui, |ui| {
@@ -169,6 +171,52 @@ fn whole_wall(ui: &mut Ui, wall: &mut Wall, honeycomb: Option<&Layout>) {
     });
     if origin != wall.lattice_origin {
         wall.lattice_origin = hex::reduce(origin);
+    }
+    ui.add_space(12.0);
+    ui.heading("Plaques");
+    ui.add_space(8.0);
+    Grid::new("plates").num_columns(2).show(ui, |ui| {
+        let usable = "Surface utile du plateau d'impression.";
+        ui.label("Plateau, largeur");
+        ui.add(length(&mut wall.bed.width).range(1.0..=2000.0))
+            .on_hover_text(usable);
+        ui.end_row();
+        ui.label("Plateau, profondeur");
+        ui.add(length(&mut wall.bed.depth).range(1.0..=2000.0))
+            .on_hover_text(usable);
+        ui.end_row();
+        if let Some(plates) = plates {
+            let block = plates.block;
+            ui.label("Plaques");
+            ui.label(plates.plates.len().to_string());
+            ui.end_row();
+            if let Some(smallest) = plates.plates.iter().map(|p| p.cells.len()).min() {
+                ui.label("La plus petite");
+                ui.label(format!("{smallest} cellules"))
+                    .on_hover_text("Cellules entières et coupées confondues.");
+                ui.end_row();
+            }
+            ui.label("Plaque entière");
+            ui.label(format!("{} × {} cellules", block.columns, block.rows));
+            ui.end_row();
+            ui.label("");
+            ui.label(format!(
+                "{} × {} mm",
+                millimetres(block.width()),
+                millimetres(block.height())
+            ));
+            ui.end_row();
+        }
+    });
+    match plates {
+        Some(plates) if plates.block.turned => {
+            ui.weak("Les plaques s'impriment tournées d'un quart de tour.");
+        }
+        None if honeycomb.is_some() => {
+            let warning = "Le plateau est trop petit pour une seule cellule.";
+            ui.colored_label(ui.visuals().error_fg_color, warning);
+        }
+        _ => {}
     }
     ui.add_space(12.0);
     for hint in [

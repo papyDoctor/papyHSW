@@ -8,6 +8,7 @@ use hsw_core::Point;
 use hsw_core::dims::{PITCH, PLATE_THICKNESS, bore_across_flats};
 use hsw_core::hex;
 use hsw_core::layout::{Kind, Layout};
+use hsw_core::plates::Plates;
 use hsw_core::polygon::{self, Bounds};
 use hsw_core::wall::{RingId, Wall};
 
@@ -19,6 +20,10 @@ const MARGIN: f32 = 70.0;
 const SHORTEST_LABELLED: f32 = 46.0;
 /// Cells smaller than this on screen are not drawn: they would be a blur.
 const SMALLEST_CELL: f32 = 2.5;
+/// Cells at least this large on screen have the joints between plates drawn.
+const JOINTED_CELL: f32 = 4.0;
+/// Plates narrower than this on screen are not numbered.
+const SMALLEST_NUMBERED: f32 = 36.0;
 /// Cells at least this large on screen get the outline of their tile drawn
 /// where the wall cuts them.
 const OUTLINED_CELL: f32 = 8.0;
@@ -92,6 +97,17 @@ enum Drag {
     Slide { press: Point, original: Point },
 }
 
+/// What is drawn besides the wall itself, and how it is edited.
+pub struct Scene<'a> {
+    /// The grid dragged points land on, in millimetres; zero for none.
+    pub snap: f64,
+    /// The rings to show as being in error.
+    pub faulty: &'a [RingId],
+    pub honeycomb: Option<&'a Layout>,
+    /// Drawn only over a honeycomb.
+    pub plates: Option<&'a Plates>,
+}
+
 pub struct Canvas {
     pub view: View,
     /// Set to have the wall framed on the next frame.
@@ -119,10 +135,9 @@ impl Canvas {
         ui: &mut Ui,
         wall: &mut Wall,
         selection: &mut Option<Selection>,
-        snap: f64,
-        faulty: &[RingId],
-        honeycomb: Option<&Layout>,
+        scene: &Scene,
     ) {
+        let snap = scene.snap;
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
 
@@ -219,7 +234,7 @@ impl Canvas {
             view: self.view,
             palette: Palette::of(ui.visuals()),
         }
-        .paint(wall, *selection, highlighted, faulty, honeycomb);
+        .paint(wall, *selection, highlighted, scene);
     }
 }
 
@@ -258,14 +273,17 @@ impl Painting<'_> {
         wall: &Wall,
         selection: Option<Selection>,
         highlighted: Option<Selection>,
-        faulty: &[RingId],
-        honeycomb: Option<&Layout>,
+        scene: &Scene,
     ) {
+        let faulty = scene.faulty;
         self.painter
             .rect_filled(self.rect, 0.0, self.palette.background);
         self.grid();
-        if let Some(layout) = honeycomb {
-            self.honeycomb(layout);
+        if let Some(layout) = scene.honeycomb {
+            self.honeycomb(layout, scene.plates);
+            if let Some(plates) = scene.plates {
+                self.joints(layout, plates);
+            }
         }
         for (id, ring) in wall.rings() {
             let whole_ring = |s: Option<Selection>| s.is_some() && s == hole_selection(id);
@@ -355,15 +373,24 @@ impl Painting<'_> {
     /// Each cell as the opening an insert goes into, seen from the room.
     /// Cells the wall cuts are in another colour and, close up, show the
     /// outline of the whole tile, so that what is lost to the cut can be seen.
-    fn honeycomb(&self, layout: &Layout) {
+    ///
+    /// With plates, neighbouring plates alternate between two shades.
+    fn honeycomb(&self, layout: &Layout, plates: Option<&Plates>) {
         let size = (PITCH * self.view.scale) as f32;
         if size < SMALLEST_CELL {
             return;
         }
         let visible = self.rect.expand(size);
         let opening = bore_across_flats(PLATE_THICKNESS);
-        let whole = self.palette.accent.gamma_multiply(0.45);
+        let whole = [0.45, 0.25].map(|shade| self.palette.accent.gamma_multiply(shade));
         let cut = self.palette.cut.gamma_multiply(0.45);
+        let shade = |placed: &hsw_core::layout::Placed| {
+            let plate = plates.and_then(|plates| {
+                let index = plates.plate_of(placed.cell)?;
+                Some(plates.plates[index].block)
+            });
+            plate.map_or(0, |(column, row)| (column + row).rem_euclid(2) as usize)
+        };
         let mut openings = egui::Mesh::default();
         for placed in &layout.cells {
             let centre = layout.centre(placed.cell);
@@ -371,7 +398,7 @@ impl Painting<'_> {
                 continue;
             }
             let colour = match placed.kind {
-                Kind::Whole => whole,
+                Kind::Whole => whole[shade(placed)],
                 Kind::Cut => cut,
             };
             let first = openings.vertices.len() as u32;
@@ -389,6 +416,48 @@ impl Painting<'_> {
             }
         }
         self.painter.add(openings);
+    }
+
+    /// The zigzag where one plate ends and the next begins, and each plate's
+    /// number.
+    fn joints(&self, layout: &Layout, plates: &Plates) {
+        let size = (PITCH * self.view.scale) as f32;
+        if size < JOINTED_CELL {
+            return;
+        }
+        let visible = self.rect.expand(size);
+        let stroke = Stroke::new(2.0, self.palette.ink);
+        for (index, plate) in plates.plates.iter().enumerate() {
+            for placed in &plate.cells {
+                if !visible.contains(self.screen(layout.centre(placed.cell))) {
+                    continue;
+                }
+                let tile = layout.tile(placed.cell);
+                // Each joint from one side only: the first three neighbours.
+                for (k, neighbour) in placed.cell.neighbours().into_iter().take(3).enumerate() {
+                    if plates
+                        .plate_of(neighbour)
+                        .is_some_and(|other| other != index)
+                    {
+                        let ends = [self.screen(tile[k]), self.screen(tile[k + 1])];
+                        self.painter.line_segment(ends, stroke);
+                    }
+                }
+            }
+            let (low, high) = (self.screen(plate.bounds.min), self.screen(plate.bounds.max));
+            if high.x - low.x >= SMALLEST_NUMBERED && low.y - high.y >= SMALLEST_NUMBERED {
+                let font = FontId::proportional(15.0);
+                let middle = self.screen(plate.bounds.centre());
+                let number = (index + 1).to_string();
+                self.painter.text(
+                    middle,
+                    Align2::CENTER_CENTER,
+                    number,
+                    font,
+                    self.palette.ink,
+                );
+            }
+        }
     }
 
     /// The length of each edge, written beside it on the side away from the
@@ -559,8 +628,14 @@ mod tests {
             };
             self.frames += 1;
             let _ = self.ctx.run_ui(input, |ui| {
+                let scene = Scene {
+                    snap: 10.0,
+                    faulty: &[],
+                    honeycomb: None,
+                    plates: None,
+                };
                 self.canvas
-                    .show(ui, &mut self.wall, &mut self.selection, 10.0, &[], None);
+                    .show(ui, &mut self.wall, &mut self.selection, &scene);
             });
         }
 

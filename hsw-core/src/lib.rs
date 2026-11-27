@@ -7,6 +7,7 @@
 pub mod dims;
 pub mod hex;
 pub mod layout;
+pub mod plates;
 pub mod polygon;
 pub mod stl;
 pub mod wall;
