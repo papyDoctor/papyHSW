@@ -12,7 +12,8 @@ Rust, native and WebAssembly. No Node toolchain.
   cell lattice (`hex`), polygons (`polygon`), the wall document and its JSON
   file (`wall`), the cells a wall has and which of them it cuts (`layout`),
   their split into plates that fit a printer (`plates`), each plate as a
-  watertight solid (`solid`, `mesh`), STL and 3MF files (`stl`, `export`).
+  watertight solid (`solid`, `mesh`), STL and 3MF files and the numbered
+  assembly plan (`stl`, `export`), outlines read from SVG and DXF (`import`).
 - `hsw-app` — the planner itself, in egui: one program for the desktop and
   for the browser.
 
@@ -46,3 +47,5 @@ that listing's licence before publishing this repository with them in it.
 3. Splitting into plates that fit a printer bed. **Done.**
 4. Watertight meshes, STL and 3MF export. **Done.**
 5. 3D view, display only. **Done.**
+6. A photograph to trace over, outlines imported from SVG and DXF, a
+   numbered assembly plan. **Done.**

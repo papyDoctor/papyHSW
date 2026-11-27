@@ -6,6 +6,7 @@
 //! each side of it keeps half of the wall between two cells. Where a block
 //! reaches the edge of the wall, the wall cuts it.
 
+use crate::Point;
 use crate::dims::{COLUMN_STEP, PITCH};
 use crate::hex::Cell;
 use crate::layout::{Layout, Placed};
@@ -71,6 +72,22 @@ pub struct Plate {
     pub cells: Vec<Placed>,
     /// The box round the plate, on the wall. Never larger than the bed.
     pub bounds: Bounds,
+}
+
+impl Plate {
+    /// The middle of the plate's material, on the wall of `layout`: where to
+    /// write its number. Unlike the middle of its box, this is on the plate
+    /// even when the wall cuts it to a triangle.
+    pub fn middle(&self, layout: &Layout) -> Point {
+        let mut sum = (0.0, 0.0, 0.0);
+        for placed in &self.cells {
+            let centre = layout.centre(placed.cell);
+            sum.0 += centre.x * placed.covered;
+            sum.1 += centre.y * placed.covered;
+            sum.2 += placed.covered;
+        }
+        Point::new(sum.0 / sum.2, sum.1 / sum.2)
+    }
 }
 
 /// A wall's honeycomb as plates, in order from the bottom row of blocks up
@@ -232,7 +249,6 @@ fn pieces(cells: Vec<Placed>) -> Vec<Vec<Placed>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Point;
     use crate::layout::Kind;
     use crate::wall::rectangle;
     use std::collections::HashSet;
@@ -406,6 +422,32 @@ mod tests {
         assert_eq!(blocks, in_order);
         let first = plates.plates[0].bounds;
         assert_eq!((first.min.x, first.min.y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_middle_of_a_plate_is_on_the_plate() {
+        let (layout, plates) = plates_of(&attic());
+        let wall = attic();
+        for plate in &plates.plates {
+            let middle = plate.middle(&layout);
+            assert!(
+                crate::polygon::contains(&wall.outline, middle),
+                "{:?}",
+                plate.block
+            );
+            let b = plate.bounds;
+            assert!(middle.x > b.min.x && middle.x < b.max.x);
+            assert!(middle.y > b.min.y && middle.y < b.max.y);
+        }
+        // For a full block it is the middle of the box, give or take the
+        // half cell by which its columns alternate.
+        let full = (plates.block.columns * plates.block.rows) as usize;
+        let whole = plates
+            .plates
+            .iter()
+            .find(|p| p.cells.len() == full && p.cells.iter().all(|c| c.kind == Kind::Whole));
+        let whole = whole.expect("a full plate");
+        assert!(whole.middle(&layout).distance(whole.bounds.centre()) < PITCH / 2.0);
     }
 
     #[test]

@@ -282,6 +282,16 @@ pub fn plate_mesh(wall: &Wall, layout: &Layout, plate: &Plate) -> Mesh {
     builder.mesh
 }
 
+/// The outline of a plate on the wall: every ring of its footprint, the
+/// outside of each piece and any hole in it. Drawn together with the
+/// even-odd rule they fill the plate.
+pub fn plate_outline(wall: &Wall, layout: &Layout, plate: &Plate) -> Vec<Vec<Point>> {
+    footprint(layout, plate, &material_on_left(wall))
+        .into_iter()
+        .flat_map(|shape| std::iter::once(shape.outer).chain(shape.holes))
+        .collect()
+}
+
 /// A plate ready to print.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {

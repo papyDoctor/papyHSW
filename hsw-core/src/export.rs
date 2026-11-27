@@ -1,8 +1,13 @@
 //! Parts as files: STL and 3MF, as bytes.
 
+use crate::Point;
+use crate::layout::Layout;
 use crate::mesh::Mesh;
-use crate::solid::Part;
+use crate::plates::Plates;
+use crate::polygon::Bounds;
+use crate::solid::{self, Part};
 use crate::stl;
+use crate::wall::Wall;
 use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
 use zip::write::SimpleFileOptions;
@@ -80,6 +85,81 @@ pub fn three_mf(part: &Part) -> Vec<u8> {
         ("_rels/.rels".to_owned(), RELATIONSHIPS.into()),
         ("3D/3dmodel.model".to_owned(), model.into_bytes()),
     ])
+}
+
+/// The wall with its plates numbered, as an SVG drawing: what to have in
+/// hand when hanging them. The numbers are those of the exported files.
+///
+/// Drawn in millimetres and sized to an A4 sheet laid sideways.
+pub fn assembly_plan(wall: &Wall, layout: &Layout, plates: &Plates) -> String {
+    let bounds = Bounds::of(wall.outline.iter().copied()).unwrap_or(Bounds {
+        min: Point::default(),
+        max: Point::default(),
+    });
+    let margin = 0.04 * bounds.width().max(bounds.height());
+    let (width, height) = (
+        bounds.width() + 2.0 * margin,
+        bounds.height() + 2.0 * margin,
+    );
+    // SVG counts y downward from the top.
+    let x = |p: Point| p.x - bounds.min.x + margin;
+    let y = |p: Point| bounds.max.y - p.y + margin;
+    let path = |rings: &[Vec<Point>]| {
+        let mut d = String::new();
+        for ring in rings {
+            for (i, &p) in ring.iter().enumerate() {
+                let command = if i == 0 { 'M' } else { 'L' };
+                let _ = write!(d, "{command}{:.2} {:.2} ", x(p), y(p));
+            }
+            d.push('Z');
+        }
+        d
+    };
+    let thin = width / 1500.0;
+    let mut svg = String::new();
+    let _ = writeln!(
+        svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="297mm" height="{:.1}mm" viewBox="0 0 {width:.2} {height:.2}">"#,
+        297.0 * height / width
+    );
+    let _ = writeln!(
+        svg,
+        r#"<title>{} plates for a {:.0} × {:.0} mm bed</title>"#,
+        plates.plates.len(),
+        wall.bed.width,
+        wall.bed.depth
+    );
+    for (index, plate) in plates.plates.iter().enumerate() {
+        let shade = if (plate.block.0 + plate.block.1).rem_euclid(2) == 0 {
+            "#d5e3fa"
+        } else {
+            "#f1f5fd"
+        };
+        let outline = solid::plate_outline(wall, layout, plate);
+        let _ = writeln!(
+            svg,
+            r##"<path d="{}" fill="{shade}" fill-rule="evenodd" stroke="#24426e" stroke-width="{thin:.2}"/>"##,
+            path(&outline)
+        );
+        let middle = plate.middle(layout);
+        let size = 0.3 * plate.bounds.width().min(plate.bounds.height()).max(40.0);
+        let _ = writeln!(
+            svg,
+            r##"<text x="{:.2}" y="{:.2}" font-family="sans-serif" font-size="{size:.1}" text-anchor="middle" dominant-baseline="central" fill="#111">{}</text>"##,
+            x(middle),
+            y(middle),
+            index + 1
+        );
+    }
+    let rings: Vec<Vec<Point>> = wall.rings().map(|(_, ring)| ring.to_vec()).collect();
+    let _ = writeln!(
+        svg,
+        r##"<path d="{}" fill="none" stroke="#000" stroke-width="{:.2}"/>"##,
+        path(&rings),
+        2.5 * thin
+    );
+    svg.push_str("</svg>\n");
+    svg
 }
 
 #[cfg(test)]
@@ -212,5 +292,35 @@ mod tests {
             let (read, written) = (mesh.volume(), part.mesh.volume());
             assert!((read - written).abs() < 1e-5 * written, "{}", part.name);
         }
+    }
+
+    #[test]
+    fn the_assembly_plan_numbers_every_plate() {
+        use crate::wall::rectangle;
+        let p = Point::new;
+        let mut wall = Wall::rectangle(1000.0, 650.0);
+        wall.holes.push(rectangle(p(400.0, 200.0), 150.0, 150.0));
+        let layout = Layout::of(&wall);
+        let plates = crate::plates::split(&wall, &layout).unwrap();
+        let svg = assembly_plan(&wall, &layout, &plates);
+        let document = roxmltree::Document::parse(&svg).expect("well-formed SVG");
+        let texts: Vec<&str> = document
+            .descendants()
+            .filter(|node| node.has_tag_name("text"))
+            .filter_map(|node| node.text())
+            .collect();
+        let expected: Vec<String> = (1..=plates.plates.len()).map(|n| n.to_string()).collect();
+        assert_eq!(texts, expected);
+        // One shape per plate, and the wall drawn over them.
+        let paths = document
+            .descendants()
+            .filter(|node| node.has_tag_name("path"));
+        assert_eq!(paths.count(), plates.plates.len() + 1);
+        // 1000 × 650 with a margin of 40 all round, sized to an A4 width.
+        let root = document.root_element();
+        assert_eq!(root.attribute("viewBox"), Some("0 0 1080.00 730.00"));
+        assert_eq!(root.attribute("width"), Some("297mm"));
+        // The wall's bottom-left corner is drawn at the bottom left: y is flipped.
+        assert!(svg.contains("M40.00 690.00 L1040.00 690.00 L1040.00 40.00 L40.00 40.00 Z"));
     }
 }

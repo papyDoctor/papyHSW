@@ -7,11 +7,37 @@
 use eframe::egui;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-const FILTER: (&str, &[&str]) = ("Honeycomb Wall", &["json"]);
+/// What a file is being opened as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A wall saved by this program.
+    Wall,
+    /// A drawing of a wall's outline made elsewhere.
+    Outline,
+    /// A photograph to draw over.
+    Photo,
+}
+
+impl Kind {
+    fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Kind::Wall => &["json"],
+            Kind::Outline => &["svg", "dxf"],
+            Kind::Photo => &["jpg", "jpeg", "png"],
+        }
+    }
+}
+
+/// A file the user chose to open.
+pub struct Opened {
+    pub kind: Kind,
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
 
 pub struct Files {
-    sender: Sender<Result<String, String>>,
-    receiver: Receiver<Result<String, String>>,
+    sender: Sender<Result<Opened, String>>,
+    receiver: Receiver<Result<Opened, String>>,
 }
 
 impl Files {
@@ -20,24 +46,26 @@ impl Files {
         Self { sender, receiver }
     }
 
-    /// The text of a file the user chose to open, or the reason an open or a
-    /// save failed.
-    pub fn arrived(&self) -> Option<Result<String, String>> {
+    /// A file the user chose to open, or the reason an open or a save failed.
+    pub fn arrived(&self) -> Option<Result<Opened, String>> {
         self.receiver.try_recv().ok()
-    }
-
-    fn text(bytes: Vec<u8>) -> Result<String, String> {
-        String::from_utf8(bytes).map_err(|e| e.to_string())
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Files {
-    pub fn open(&self, _ctx: &egui::Context) {
-        let dialog = rfd::FileDialog::new().add_filter(FILTER.0, FILTER.1);
+    pub fn open(&self, _ctx: &egui::Context, kind: Kind) {
+        let dialog = rfd::FileDialog::new().add_filter("", kind.extensions());
         if let Some(path) = dialog.pick_file() {
-            let read = std::fs::read(&path).map_err(|e| e.to_string());
-            let _ = self.sender.send(read.and_then(Self::text));
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let opened = std::fs::read(&path)
+                .map(|bytes| Opened {
+                    kind,
+                    name: name.into_owned(),
+                    bytes,
+                })
+                .map_err(|e| e.to_string());
+            let _ = self.sender.send(opened);
         }
     }
 
@@ -56,12 +84,17 @@ impl Files {
 
 #[cfg(target_arch = "wasm32")]
 impl Files {
-    pub fn open(&self, ctx: &egui::Context) {
+    pub fn open(&self, ctx: &egui::Context, kind: Kind) {
         let (sender, ctx) = (self.sender.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let dialog = rfd::AsyncFileDialog::new().add_filter(FILTER.0, FILTER.1);
+            let dialog = rfd::AsyncFileDialog::new().add_filter("", kind.extensions());
             if let Some(file) = dialog.pick_file().await {
-                let _ = sender.send(Self::text(file.read().await));
+                let opened = Opened {
+                    kind,
+                    name: file.file_name(),
+                    bytes: file.read().await,
+                };
+                let _ = sender.send(Ok(opened));
                 ctx.request_repaint();
             }
         });

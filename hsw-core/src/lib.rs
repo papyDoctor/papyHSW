@@ -7,6 +7,7 @@
 pub mod dims;
 pub mod export;
 pub mod hex;
+pub mod import;
 pub mod layout;
 pub mod mesh;
 pub mod plates;

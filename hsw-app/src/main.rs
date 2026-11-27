@@ -5,6 +5,7 @@ mod canvas;
 mod files;
 mod history;
 mod inspector;
+mod photo;
 mod selection;
 mod view3d;
 

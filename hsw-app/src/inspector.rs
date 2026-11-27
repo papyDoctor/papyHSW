@@ -1,14 +1,24 @@
 //! The side panel: the selection in numbers, to be typed.
 
 use crate::canvas::millimetres;
+use crate::photo::Photo;
 use crate::selection::{self, Selection};
-use eframe::egui::{DragValue, Grid, Ui};
+use eframe::egui::{DragValue, Grid, Slider, Ui};
 use hsw_core::Point;
 use hsw_core::hex;
 use hsw_core::layout::{Kind, Layout};
 use hsw_core::plates::Plates;
 use hsw_core::polygon::{self, Bounds};
 use hsw_core::wall::{Problem, RingId, Wall};
+
+/// What is known about the wall, to show beside it.
+pub struct Facts<'a> {
+    pub problems: &'a [Problem],
+    /// `None` for a wall with problems.
+    pub honeycomb: Option<&'a Layout>,
+    /// `None` too if the bed is too small for a cell.
+    pub plates: Option<&'a Plates>,
+}
 
 /// What the inspector remembers between frames.
 #[derive(Default)]
@@ -38,12 +48,16 @@ impl Inspector {
         ui: &mut Ui,
         wall: &mut Wall,
         selection: &mut Option<Selection>,
-        problems: &[Problem],
-        honeycomb: Option<&Layout>,
-        plates: Option<&Plates>,
+        photo: &mut Option<Photo>,
+        facts: &Facts,
     ) {
+        let problems = facts.problems;
         match *selection {
-            None => whole_wall(ui, wall, honeycomb, plates),
+            None => {
+                whole_wall(ui, wall, facts.honeycomb, facts.plates);
+                background(ui, photo);
+                hints(ui);
+            }
             Some(Selection::Vertex(ring, i)) => vertex(ui, wall, ring, i),
             Some(Selection::Edge(ring, i)) => {
                 if let Some(new) = self.edge(ui, wall, ring, i) {
@@ -218,6 +232,40 @@ fn whole_wall(ui: &mut Ui, wall: &mut Wall, honeycomb: Option<&Layout>, plates: 
         }
         _ => {}
     }
+}
+
+/// The photograph under the drawing: where it is and how large.
+fn background(ui: &mut Ui, photo: &mut Option<Photo>) {
+    let Some(shown) = photo else {
+        return;
+    };
+    ui.add_space(12.0);
+    ui.heading("Photo de fond");
+    ui.add_space(8.0);
+    Grid::new("photo").num_columns(2).show(ui, |ui| {
+        ui.label("Largeur");
+        ui.add(length(&mut shown.width).range(1.0..=100_000.0))
+            .on_hover_text("Largeur de la photo sur le mur : c'est son échelle.");
+        ui.end_row();
+        ui.label("X");
+        ui.add(length(&mut shown.corner.x))
+            .on_hover_text("Bord gauche de la photo.");
+        ui.end_row();
+        ui.label("Y");
+        ui.add(length(&mut shown.corner.y))
+            .on_hover_text("Bord bas de la photo.");
+        ui.end_row();
+        ui.label("Opacité");
+        ui.add(Slider::new(&mut shown.opacity, 0.0..=1.0).show_value(false));
+        ui.end_row();
+    });
+    ui.add_space(8.0);
+    if ui.button("Retirer la photo").clicked() {
+        *photo = None;
+    }
+}
+
+fn hints(ui: &mut Ui) {
     ui.add_space(12.0);
     for hint in [
         "Glisser un sommet, une arête ou un trou pour le déplacer.",

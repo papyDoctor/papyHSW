@@ -1,5 +1,6 @@
 //! The drawing: the wall seen flat, and editing it with the pointer.
 
+use crate::photo::Photo;
 use crate::selection::{self, Selection, pick};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Ui,
@@ -106,6 +107,8 @@ pub struct Scene<'a> {
     pub honeycomb: Option<&'a Layout>,
     /// Drawn only over a honeycomb.
     pub plates: Option<&'a Plates>,
+    /// Drawn under everything.
+    pub photo: Option<&'a Photo>,
 }
 
 pub struct Canvas {
@@ -278,6 +281,19 @@ impl Painting<'_> {
         let faulty = scene.faulty;
         self.painter
             .rect_filled(self.rect, 0.0, self.palette.background);
+        if let Some(photo) = scene.photo {
+            let on_wall = photo.bounds();
+            // The screen's top-left is the wall's top-left: least x, most y.
+            let top_left = self.screen(Point::new(on_wall.min.x, on_wall.max.y));
+            let bottom_right = self.screen(Point::new(on_wall.max.x, on_wall.min.y));
+            let whole_picture = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            self.painter.image(
+                photo.texture.id(),
+                Rect::from_min_max(top_left, bottom_right),
+                whole_picture,
+                Color32::WHITE.gamma_multiply(photo.opacity),
+            );
+        }
         self.grid();
         if let Some(layout) = scene.honeycomb {
             self.honeycomb(layout, scene.plates);
@@ -447,7 +463,7 @@ impl Painting<'_> {
             let (low, high) = (self.screen(plate.bounds.min), self.screen(plate.bounds.max));
             if high.x - low.x >= SMALLEST_NUMBERED && low.y - high.y >= SMALLEST_NUMBERED {
                 let font = FontId::proportional(15.0);
-                let middle = self.screen(plate.bounds.centre());
+                let middle = self.screen(plate.middle(layout));
                 let number = (index + 1).to_string();
                 self.painter.text(
                     middle,
@@ -633,6 +649,7 @@ mod tests {
                     faulty: &[],
                     honeycomb: None,
                     plates: None,
+                    photo: None,
                 };
                 self.canvas
                     .show(ui, &mut self.wall, &mut self.selection, &scene);

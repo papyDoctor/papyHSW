@@ -1,15 +1,18 @@
 //! The planner's window: toolbar, drawing, inspector.
 
 use crate::canvas::{Canvas, Scene, millimetres};
-use crate::files::Files;
+use crate::files::{Files, Kind};
 use crate::history::History;
-use crate::inspector::Inspector;
+use crate::inspector::{Facts, Inspector};
+use crate::photo::Photo;
 use crate::selection::{self, Selection};
 use crate::view3d::View3d;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use hsw_core::Point;
+use hsw_core::import::{self, ImportError};
 use hsw_core::layout::Layout;
 use hsw_core::plates::{self, Plates};
+use hsw_core::polygon::Bounds;
 use hsw_core::solid::{self, Part};
 use hsw_core::{export, wall};
 use wall::{LoadError, Problem, RingId, Wall, rectangle};
@@ -19,6 +22,7 @@ const STORAGE_KEY: &str = "wall";
 const FILE_NAME: &str = "mur.json";
 const THREE_MF_NAME: &str = "mur-3mf.zip";
 const STL_NAME: &str = "mur-stl.zip";
+const PLAN_NAME: &str = "plan-de-montage.svg";
 /// The snap steps on offer, in millimetres. Zero is no snapping.
 const SNAP_STEPS: [f64; 6] = [0.0, 1.0, 5.0, 10.0, 50.0, 100.0];
 /// The side of a newly added hole.
@@ -54,6 +58,9 @@ pub struct App {
     laid_out: Wall,
     show_honeycomb: bool,
     show_plates: bool,
+    /// A photograph under the drawing. It lasts as long as the window: it is
+    /// neither saved with the wall nor kept between sessions.
+    photo: Option<Photo>,
     /// The last thing that went wrong with a file.
     complaint: Option<String>,
 }
@@ -94,6 +101,7 @@ impl App {
             inspector: Inspector::default(),
             files: Files::new(),
             snap: 10.0,
+            photo: None,
             complaint: None,
         }
     }
@@ -128,15 +136,42 @@ impl App {
             .unwrap_or_default()
     }
 
-    fn receive_file(&mut self) {
-        match self.files.arrived() {
-            Some(Ok(json)) => match Wall::from_json(&json) {
-                Ok(wall) => self.replace_wall(wall),
-                Err(error) => self.complaint = Some(explain(&error)),
-            },
-            Some(Err(error)) => self.complaint = Some(error),
-            None => {}
-        }
+    fn receive_file(&mut self, ctx: &egui::Context) {
+        let opened = match self.files.arrived() {
+            Some(Ok(opened)) => opened,
+            Some(Err(error)) => return self.complaint = Some(error),
+            None => return,
+        };
+        let text = || String::from_utf8_lossy(&opened.bytes);
+        let result = match opened.kind {
+            Kind::Wall => Wall::from_json(&text())
+                .map(|wall| self.replace_wall(wall))
+                .map_err(|error| explain(&error)),
+            Kind::Outline => {
+                let is_dxf = opened.name.to_lowercase().ends_with(".dxf");
+                let drawn = if is_dxf {
+                    import::from_dxf(&text())
+                } else {
+                    import::from_svg(&text())
+                };
+                drawn
+                    .map(|mut wall| {
+                        // A drawing says nothing of the printer or the cells.
+                        wall.bed = self.wall.bed;
+                        wall.lattice_origin = self.wall.lattice_origin;
+                        self.replace_wall(wall);
+                    })
+                    .map_err(|error| explain_import(&error))
+            }
+            Kind::Photo => {
+                let wall = Bounds::of(self.wall.outline.iter().copied());
+                let wall = wall.expect("a wall has an outline");
+                Photo::load(ctx, &opened.bytes, wall)
+                    .map(|photo| self.photo = Some(photo))
+                    .map_err(|error| format!("Image illisible : {error}"))
+            }
+        };
+        self.complaint = result.err();
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
@@ -179,18 +214,27 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if ui.button("Nouveau").clicked() {
-                self.replace_wall(blank_wall());
-            }
-            if ui.button("Ouvrir…").clicked() {
-                self.files.open(ui.ctx());
-            }
-            if ui.button("Enregistrer…").clicked() {
-                let json = self.wall.to_json().into_bytes();
-                self.files.save(ui.ctx(), FILE_NAME, json);
-            }
             let printable = self.plates.as_ref().is_some_and(|p| !p.plates.is_empty())
                 && self.wall.problems().is_empty();
+            ui.menu_button("Fichier", |ui| {
+                if ui.button("Nouveau").clicked() {
+                    self.replace_wall(blank_wall());
+                }
+                if ui.button("Ouvrir…").clicked() {
+                    self.files.open(ui.ctx(), Kind::Wall);
+                }
+                if ui.button("Enregistrer…").clicked() {
+                    let json = self.wall.to_json().into_bytes();
+                    self.files.save(ui.ctx(), FILE_NAME, json);
+                }
+                ui.separator();
+                if ui.button("Importer un contour (SVG, DXF)…").clicked() {
+                    self.files.open(ui.ctx(), Kind::Outline);
+                }
+                if ui.button("Photo de fond (JPEG, PNG)…").clicked() {
+                    self.files.open(ui.ctx(), Kind::Photo);
+                }
+            });
             ui.add_enabled_ui(printable, |ui| {
                 ui.menu_button("Exporter", |ui| {
                     if ui
@@ -206,6 +250,13 @@ impl App {
                     {
                         let file = export::stl_archive(&self.parts());
                         self.files.save(ui.ctx(), STL_NAME, file);
+                    }
+                    if ui.button("Plan de montage numéroté (SVG)…").clicked() {
+                        let layout = Layout::of(&self.wall);
+                        if let Some(plates) = plates::split(&self.wall, &layout) {
+                            let plan = export::assembly_plan(&self.wall, &layout, &plates);
+                            self.files.save(ui.ctx(), PLAN_NAME, plan.into_bytes());
+                        }
                     }
                 });
             });
@@ -262,7 +313,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.receive_file();
+        self.receive_file(&ctx);
         self.keyboard(&ctx);
 
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
@@ -284,14 +335,20 @@ impl eframe::App for App {
             .exact_size(250.0)
             .show(ui, |ui| {
                 ui.add_space(6.0);
-                self.inspector.show(
-                    ui,
-                    &mut self.wall,
-                    &mut self.selection,
-                    &problems,
+                let facts = Facts {
+                    problems: &problems,
                     honeycomb,
                     plates,
-                );
+                };
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.inspector.show(
+                        ui,
+                        &mut self.wall,
+                        &mut self.selection,
+                        &mut self.photo,
+                        &facts,
+                    );
+                });
             });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -311,6 +368,7 @@ impl eframe::App for App {
                         faulty: &faulty,
                         honeycomb: honeycomb.filter(|_| self.show_honeycomb),
                         plates: plates.filter(|_| self.show_plates),
+                        photo: self.photo.as_ref(),
                     };
                     self.canvas
                         .show(ui, &mut self.wall, &mut self.selection, &scene);
@@ -344,6 +402,18 @@ fn rings_of(problem: &Problem) -> Vec<RingId> {
         Problem::RepeatedPoint(ring) | Problem::SelfTouching(ring) => vec![ring],
         Problem::HoleNotInside(index) => vec![RingId::Hole(index)],
         Problem::HolesTouch(first, second) => vec![RingId::Hole(first), RingId::Hole(second)],
+    }
+}
+
+fn explain_import(error: &ImportError) -> String {
+    match error {
+        ImportError::Unreadable(detail) => format!("Dessin illisible : {detail}"),
+        ImportError::Unsupported(what) => {
+            format!("Ce dessin utilise ce que l'import ne sait pas lire : {what}.")
+        }
+        ImportError::NoShape => {
+            "Ce dessin ne contient aucune forme fermée faite de segments.".to_owned()
+        }
     }
 }
 
