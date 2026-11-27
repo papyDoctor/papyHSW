@@ -6,10 +6,18 @@
 
 pub mod dims;
 pub mod hex;
+pub mod polygon;
 pub mod stl;
+pub mod wall;
+
+use serde::{Deserialize, Serialize};
+use std::ops::{Add, Sub};
 
 /// A point (or a displacement) in the wall plane, in millimetres.
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// Written to files as `[x, y]`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "[f64; 2]", into = "[f64; 2]")]
 pub struct Point {
     pub x: f64,
     pub y: f64,
@@ -22,5 +30,31 @@ impl Point {
 
     pub fn distance(self, other: Point) -> f64 {
         (self.x - other.x).hypot(self.y - other.y)
+    }
+}
+
+impl Add for Point {
+    type Output = Point;
+    fn add(self, other: Point) -> Point {
+        Point::new(self.x + other.x, self.y + other.y)
+    }
+}
+
+impl Sub for Point {
+    type Output = Point;
+    fn sub(self, other: Point) -> Point {
+        Point::new(self.x - other.x, self.y - other.y)
+    }
+}
+
+impl From<[f64; 2]> for Point {
+    fn from([x, y]: [f64; 2]) -> Self {
+        Self { x, y }
+    }
+}
+
+impl From<Point> for [f64; 2] {
+    fn from(p: Point) -> Self {
+        [p.x, p.y]
     }
 }

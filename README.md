@@ -8,14 +8,19 @@ Rust, native and WebAssembly. No Node toolchain.
 
 ## Layout
 
-- `hsw-core` — geometry with no UI and no dependencies: the standard's
-  dimensions (`dims`), the cell lattice (`hex`), STL reading (`stl`).
+- `hsw-core` — geometry with no UI: the standard's dimensions (`dims`), the
+  cell lattice (`hex`), polygons (`polygon`), the wall document and its JSON
+  file (`wall`), STL reading (`stl`).
+- `hsw-app` — the planner itself, in egui: one program for the desktop and
+  for the browser.
 
 ## Commands
 
 ```sh
 cargo test
 cargo clippy --all-targets
+cargo run -p hsw-app                 # desktop
+trunk serve --config hsw-app         # browser, on http://127.0.0.1:8080
 ```
 
 ## Compatibility
@@ -33,6 +38,7 @@ that listing's licence before publishing this repository with them in it.
 
 0. Measured foundation: dimensions, lattice, reference tests. **Done.**
 1. 2D editor for the wall outline (egui): polygon, typed lengths, holes.
+   **Done.**
 2. The honeycomb inside the outline: whole, cut and outside cells.
 3. Splitting into plates that fit a printer bed.
 4. Watertight meshes, STL and 3MF export.

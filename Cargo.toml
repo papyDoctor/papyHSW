@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["hsw-core"]
+members = ["hsw-core", "hsw-app"]
 
 [workspace.package]
 edition = "2024"

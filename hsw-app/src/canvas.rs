@@ -1,0 +1,615 @@
+//! The drawing: the wall seen flat, and editing it with the pointer.
+
+use crate::selection::{self, Selection, pick};
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Ui,
+};
+use hsw_core::Point;
+use hsw_core::polygon::{self, Bounds};
+use hsw_core::wall::{RingId, Wall};
+
+/// How near the pointer must come to a point or an edge to take it, in pixels.
+const REACH: f64 = 8.0;
+/// Room left round the wall when it is framed, in pixels.
+const MARGIN: f32 = 70.0;
+/// Edges shorter than this on screen are not labelled with their length.
+const SHORTEST_LABELLED: f32 = 46.0;
+
+/// Which part of the wall the window shows.
+///
+/// The wall has y up and the screen has y down; this is the only place that
+/// knows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    /// The point of the wall at the middle of the canvas.
+    pub centre: Point,
+    /// Pixels per millimetre.
+    pub scale: f64,
+}
+
+impl View {
+    pub fn to_screen(self, rect: Rect, p: Point) -> Pos2 {
+        let middle = rect.center();
+        Pos2::new(
+            middle.x + ((p.x - self.centre.x) * self.scale) as f32,
+            middle.y - ((p.y - self.centre.y) * self.scale) as f32,
+        )
+    }
+
+    pub fn to_wall(self, rect: Rect, pos: Pos2) -> Point {
+        let middle = rect.center();
+        Point::new(
+            self.centre.x + f64::from(pos.x - middle.x) / self.scale,
+            self.centre.y - f64::from(pos.y - middle.y) / self.scale,
+        )
+    }
+
+    /// Shows all of `bounds`, as large as the canvas allows.
+    pub fn frame(&mut self, rect: Rect, bounds: Bounds) {
+        let room = (rect.size() - egui::Vec2::splat(2.0 * MARGIN)).max(egui::Vec2::splat(50.0));
+        let scale = (f64::from(room.x) / bounds.width()).min(f64::from(room.y) / bounds.height());
+        if scale.is_finite() && scale > 0.0 {
+            self.scale = scale;
+        }
+        self.centre = bounds.centre();
+    }
+
+    /// Zooms by `factor`, keeping the wall still under `pos`.
+    pub fn zoom_about(&mut self, rect: Rect, pos: Pos2, factor: f64) {
+        let before = self.to_wall(rect, pos);
+        self.scale = (self.scale * factor).clamp(0.005, 100.0);
+        let after = self.to_wall(rect, pos);
+        self.centre = self.centre + (before - after);
+    }
+
+    /// The spacing of the fine grid lines: the power of ten, in millimetres,
+    /// that keeps them comfortably apart on screen.
+    pub fn grid_step(self) -> f64 {
+        let mut step = 1.0;
+        while step * self.scale < 8.0 {
+            step *= 10.0;
+        }
+        step
+    }
+}
+
+enum Drag {
+    /// Sliding the view.
+    Pan,
+    /// Moving the selection: where the pointer took it, and its ring as it
+    /// was then.
+    Move { press: Point, original: Vec<Point> },
+}
+
+pub struct Canvas {
+    pub view: View,
+    /// Set to have the wall framed on the next frame.
+    pub frame_wall: bool,
+    /// Where on the wall the pointer is, if it is over the canvas.
+    pub pointer: Option<Point>,
+    drag: Option<Drag>,
+}
+
+impl Canvas {
+    pub fn new() -> Self {
+        Self {
+            view: View {
+                centre: Point::new(0.0, 0.0),
+                scale: 0.25,
+            },
+            frame_wall: true,
+            pointer: None,
+            drag: None,
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        wall: &mut Wall,
+        selection: &mut Option<Selection>,
+        snap: f64,
+        faulty: &[RingId],
+    ) {
+        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+        let rect = response.rect;
+
+        if std::mem::take(&mut self.frame_wall)
+            && let Some(bounds) = Bounds::of(wall.outline.iter().copied())
+        {
+            self.view.frame(rect, bounds);
+        }
+        if let Some(pos) = response.hover_pos() {
+            let (pinch, wheel) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y));
+            let factor = f64::from(pinch) * (f64::from(wheel) * 0.004).exp();
+            if factor != 1.0 {
+                self.view.zoom_about(rect, pos, factor);
+            }
+        }
+
+        let view = self.view;
+        let reach = REACH / view.scale;
+        self.pointer = response.hover_pos().map(|pos| view.to_wall(rect, pos));
+        let under_pointer = self.pointer.and_then(|p| pick(wall, p, reach));
+
+        if response.drag_started() {
+            let press = ui
+                .input(|i| i.pointer.press_origin())
+                .map(|pos| view.to_wall(rect, pos))
+                .filter(|_| response.drag_started_by(PointerButton::Primary));
+            let taken = press.and_then(|p| pick(wall, p, reach).map(|s| (p, s)));
+            self.drag = Some(match taken {
+                Some((press, taken)) => {
+                    *selection = Some(taken);
+                    Drag::Move {
+                        press,
+                        original: wall.ring(taken.ring()).to_vec(),
+                    }
+                }
+                None => Drag::Pan,
+            });
+        }
+        if response.dragged() {
+            match &self.drag {
+                Some(Drag::Pan) => {
+                    let moved = response.drag_delta();
+                    self.view.centre.x -= f64::from(moved.x) / view.scale;
+                    self.view.centre.y += f64::from(moved.y) / view.scale;
+                }
+                Some(Drag::Move { press, original }) => {
+                    if let (Some(moving), Some(pos)) = (*selection, response.interact_pointer_pos())
+                    {
+                        let by = view.to_wall(rect, pos) - *press;
+                        selection::move_from(wall, moving, original, by, snap);
+                    }
+                }
+                None => {}
+            }
+        }
+        if response.drag_stopped() {
+            self.drag = None;
+        }
+
+        if response.double_clicked() {
+            if let (Some(Selection::Edge(ring, i)), Some(p)) = (under_pointer, self.pointer) {
+                let new = selection::split_edge(wall, ring, i, p, snap);
+                *selection = Some(Selection::Vertex(ring, new));
+            }
+        } else if response.clicked() {
+            *selection = under_pointer;
+        }
+
+        if self.drag.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        } else if under_pointer.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        }
+
+        let highlighted = if self.drag.is_some() {
+            None
+        } else {
+            under_pointer
+        };
+        Painting {
+            painter: &painter,
+            rect,
+            view: self.view,
+            palette: Palette::of(ui.visuals()),
+        }
+        .paint(wall, *selection, highlighted, faulty);
+    }
+}
+
+struct Palette {
+    background: Color32,
+    ink: Color32,
+    faint: Color32,
+    accent: Color32,
+    fault: Color32,
+}
+
+impl Palette {
+    fn of(visuals: &egui::Visuals) -> Self {
+        Self {
+            background: visuals.extreme_bg_color,
+            ink: visuals.strong_text_color(),
+            faint: visuals.text_color(),
+            accent: visuals.hyperlink_color,
+            fault: visuals.error_fg_color,
+        }
+    }
+}
+
+struct Painting<'a> {
+    painter: &'a egui::Painter,
+    rect: Rect,
+    view: View,
+    palette: Palette,
+}
+
+impl Painting<'_> {
+    fn paint(
+        &self,
+        wall: &Wall,
+        selection: Option<Selection>,
+        highlighted: Option<Selection>,
+        faulty: &[RingId],
+    ) {
+        self.painter
+            .rect_filled(self.rect, 0.0, self.palette.background);
+        self.grid();
+        for (id, ring) in wall.rings() {
+            let whole_ring = |s: Option<Selection>| s.is_some() && s == hole_selection(id);
+            let colour = if faulty.contains(&id) {
+                self.palette.fault
+            } else if whole_ring(selection) {
+                self.palette.accent
+            } else {
+                self.palette.ink
+            };
+            let width = match id {
+                RingId::Outline => 2.0,
+                RingId::Hole(_) if whole_ring(selection) || whole_ring(highlighted) => 2.5,
+                RingId::Hole(_) => 1.5,
+            };
+            let points = ring.iter().map(|&p| self.screen(p)).collect();
+            self.painter
+                .add(egui::Shape::closed_line(points, Stroke::new(width, colour)));
+            self.lengths(id, ring, selection);
+        }
+        for (shown, emphasis) in [(highlighted, 0.6), (selection, 1.0)] {
+            match shown {
+                Some(Selection::Edge(ring, i)) => {
+                    let (a, b) = polygon::edge(wall.ring(ring), i);
+                    let stroke = Stroke::new(4.0, self.palette.accent.gamma_multiply(emphasis));
+                    self.painter
+                        .line_segment([self.screen(a), self.screen(b)], stroke);
+                }
+                Some(Selection::Vertex(ring, i)) => {
+                    let colour = self.palette.accent.gamma_multiply(emphasis);
+                    self.painter
+                        .circle_filled(self.screen(wall.ring(ring)[i]), 7.0, colour);
+                }
+                _ => {}
+            }
+        }
+        for (_, ring) in wall.rings() {
+            for &p in ring {
+                let at = self.screen(p);
+                self.painter.circle_filled(at, 3.5, self.palette.background);
+                self.painter
+                    .circle_stroke(at, 3.5, Stroke::new(1.5, self.palette.ink));
+            }
+        }
+        if let Some(Selection::Edge(ring, i)) = selection {
+            let (a, b) = polygon::edge(wall.ring(ring), i);
+            let (from, to) = (self.screen(a), self.screen(b));
+            let along = (to - from).normalized() * 16.0;
+            self.label(from - along, "A", self.palette.accent);
+            self.label(to + along, "B", self.palette.accent);
+        }
+    }
+
+    fn screen(&self, p: Point) -> Pos2 {
+        self.view.to_screen(self.rect, p)
+    }
+
+    fn label(&self, at: Pos2, text: impl ToString, colour: Color32) {
+        let font = FontId::proportional(12.0);
+        self.painter
+            .text(at, Align2::CENTER_CENTER, text, font, colour);
+    }
+
+    /// Grid lines every step, stronger every ten steps, strongest through the
+    /// origin.
+    fn grid(&self) {
+        let step = self.view.grid_step();
+        let low = self.view.to_wall(self.rect, self.rect.left_bottom());
+        let high = self.view.to_wall(self.rect, self.rect.right_top());
+        let lines = |from: f64, to: f64| (from / step).ceil() as i64..=(to / step).floor() as i64;
+        let strength = |n: i64| match n {
+            0 => 0.35,
+            n if n % 10 == 0 => 0.14,
+            _ => 0.06,
+        };
+        let stroke = |n: i64| Stroke::new(1.0, self.palette.faint.gamma_multiply(strength(n)));
+        for n in lines(low.x, high.x) {
+            let x = self.screen(Point::new(n as f64 * step, 0.0)).x;
+            self.painter.vline(x, self.rect.y_range(), stroke(n));
+        }
+        for n in lines(low.y, high.y) {
+            let y = self.screen(Point::new(0.0, n as f64 * step)).y;
+            self.painter.hline(self.rect.x_range(), y, stroke(n));
+        }
+    }
+
+    /// The length of each edge, written beside it on the side away from the
+    /// wall's material.
+    fn lengths(&self, id: RingId, ring: &[Point], selection: Option<Selection>) {
+        let material_on_left = (polygon::signed_area(ring) >= 0.0) == (id == RingId::Outline);
+        for (i, (a, b)) in polygon::edges(ring).enumerate() {
+            let (from, to) = (self.screen(a), self.screen(b));
+            if from.distance(to) < SHORTEST_LABELLED {
+                continue;
+            }
+            // On screen y runs down, so `rot90` of the edge points to the
+            // right of its direction on the wall.
+            let right = (to - from).normalized().rot90();
+            let away = if material_on_left { -right } else { right };
+            let colour = if selection == Some(Selection::Edge(id, i)) {
+                self.palette.accent
+            } else {
+                self.palette.faint
+            };
+            // Anchored by the side facing the edge, so that a long number
+            // grows away from the line instead of across it.
+            let facing = |away: f32| match away {
+                a if a > 0.4 => egui::Align::Min,
+                a if a < -0.4 => egui::Align::Max,
+                _ => egui::Align::Center,
+            };
+            let middle = from + (to - from) / 2.0;
+            self.painter.text(
+                middle + away * 8.0,
+                Align2([facing(away.x), facing(away.y)]),
+                millimetres(a.distance(b)),
+                FontId::proportional(12.0),
+                colour,
+            );
+        }
+    }
+}
+
+/// The selection that means "this ring as a whole", which only a hole has.
+fn hole_selection(id: RingId) -> Option<Selection> {
+    match id {
+        RingId::Outline => None,
+        RingId::Hole(index) => Some(Selection::Hole(index)),
+    }
+}
+
+/// A length to the tenth of a millimetre, without a needless `.0`.
+pub fn millimetres(length: f64) -> String {
+    let tenths = (length * 10.0).round() / 10.0;
+    if tenths.fract() == 0.0 {
+        format!("{tenths:.0}")
+    } else {
+        format!("{tenths:.1}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect() -> Rect {
+        Rect::from_min_size(Pos2::new(100.0, 50.0), egui::Vec2::new(800.0, 600.0))
+    }
+
+    fn close(a: Point, b: Point) -> bool {
+        a.distance(b) < 1e-3
+    }
+
+    #[test]
+    fn up_on_the_wall_is_up_on_the_screen() {
+        let view = View {
+            centre: Point::new(1000.0, 500.0),
+            scale: 0.5,
+        };
+        assert_eq!(view.to_screen(rect(), view.centre), rect().center());
+        let above = view.to_screen(rect(), Point::new(1000.0, 700.0));
+        assert_eq!(above, rect().center() - egui::Vec2::new(0.0, 100.0));
+        let right = view.to_screen(rect(), Point::new(1200.0, 500.0));
+        assert_eq!(right, rect().center() + egui::Vec2::new(100.0, 0.0));
+    }
+
+    #[test]
+    fn to_wall_inverts_to_screen() {
+        let view = View {
+            centre: Point::new(-300.0, 120.0),
+            scale: 0.37,
+        };
+        for p in [Point::new(0.0, 0.0), Point::new(1234.5, -678.9)] {
+            assert!(close(view.to_wall(rect(), view.to_screen(rect(), p)), p));
+        }
+    }
+
+    #[test]
+    fn framing_fits_the_wall_inside_the_margin() {
+        let mut view = Canvas::new().view;
+        let bounds = Bounds {
+            min: Point::new(0.0, 0.0),
+            max: Point::new(4000.0, 1000.0),
+        };
+        view.frame(rect(), bounds);
+        assert_eq!(view.centre, Point::new(2000.0, 500.0));
+        let left = view.to_screen(rect(), bounds.min);
+        let right = view.to_screen(rect(), bounds.max);
+        assert!((left.x - (rect().left() + MARGIN)).abs() < 0.01);
+        assert!((right.x - (rect().right() - MARGIN)).abs() < 0.01);
+        assert!(rect().contains(left) && rect().contains(right));
+    }
+
+    #[test]
+    fn zooming_keeps_the_wall_still_under_the_pointer() {
+        let mut view = Canvas::new().view;
+        let pos = Pos2::new(250.0, 480.0);
+        let before = view.to_wall(rect(), pos);
+        view.zoom_about(rect(), pos, 3.0);
+        assert_eq!(view.scale, 0.75);
+        assert!(close(view.to_wall(rect(), pos), before));
+    }
+
+    #[test]
+    fn the_grid_keeps_its_lines_apart() {
+        let step = |scale: f64| {
+            View {
+                centre: Point::new(0.0, 0.0),
+                scale,
+            }
+            .grid_step()
+        };
+        assert_eq!(step(10.0), 1.0);
+        assert_eq!(step(1.0), 10.0);
+        assert_eq!(step(0.25), 100.0);
+        assert_eq!(step(0.05), 1000.0);
+    }
+
+    /// The canvas alone in an 800 × 600 window, driven by pointer events.
+    struct Rig {
+        ctx: egui::Context,
+        canvas: Canvas,
+        wall: Wall,
+        selection: Option<Selection>,
+        frames: u32,
+    }
+
+    const WINDOW: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 600.0));
+
+    impl Rig {
+        fn new() -> Self {
+            let mut rig = Self {
+                ctx: egui::Context::default(),
+                canvas: Canvas::new(),
+                wall: Wall::rectangle(2400.0, 1200.0),
+                selection: None,
+                frames: 0,
+            };
+            rig.frame(vec![]);
+            rig
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let input = egui::RawInput {
+                screen_rect: Some(WINDOW),
+                time: Some(f64::from(self.frames) / 60.0),
+                events,
+                ..Default::default()
+            };
+            self.frames += 1;
+            let _ = self.ctx.run_ui(input, |ui| {
+                self.canvas
+                    .show(ui, &mut self.wall, &mut self.selection, 10.0, &[]);
+            });
+        }
+
+        /// Where a point of the wall is in the window.
+        fn at(&self, x: f64, y: f64) -> Pos2 {
+            self.canvas.view.to_screen(WINDOW, Point::new(x, y))
+        }
+
+        fn hover(&mut self, pos: Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.frame(vec![]);
+        }
+
+        fn button(&mut self, pos: Pos2, pressed: bool) {
+            self.frame(vec![egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+
+        fn click(&mut self, pos: Pos2) {
+            self.hover(pos);
+            self.button(pos, true);
+            self.button(pos, false);
+        }
+
+        fn drag(&mut self, from: Pos2, by: egui::Vec2) {
+            self.hover(from);
+            self.button(from, true);
+            for step in 1..=4 {
+                self.frame(vec![egui::Event::PointerMoved(
+                    from + by * (step as f32 / 4.0),
+                )]);
+            }
+            self.button(from + by, false);
+        }
+    }
+
+    #[test]
+    fn the_wall_is_framed_when_first_shown() {
+        let rig = Rig::new();
+        assert_eq!(rig.canvas.view.centre, Point::new(1200.0, 600.0));
+        assert!((rig.at(0.0, 0.0).x - MARGIN).abs() < 0.01);
+    }
+
+    #[test]
+    fn dragging_a_point_moves_it_onto_the_grid() {
+        let mut rig = Rig::new();
+        let scale = rig.canvas.view.scale;
+        // 204 mm left and 96 mm up, which the 10 mm grid makes 200 and 100.
+        let by = egui::Vec2::new((-204.0 * scale) as f32, (-96.0 * scale) as f32);
+        rig.drag(rig.at(2400.0, 1200.0), by);
+        assert_eq!(rig.wall.outline[2], Point::new(2200.0, 1300.0));
+        assert_eq!(rig.selection, Some(Selection::Vertex(RingId::Outline, 2)));
+        let mut rest = rig.wall.outline.clone();
+        rest.remove(2);
+        assert_eq!(
+            rest,
+            [
+                Point::new(0.0, 0.0),
+                Point::new(2400.0, 0.0),
+                Point::new(0.0, 1200.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn dragging_an_edge_moves_both_its_ends() {
+        let mut rig = Rig::new();
+        // A pixel of sideways wobble is under half a grid step: it is ignored.
+        let by = egui::Vec2::new(1.0, (-300.0 * rig.canvas.view.scale) as f32);
+        rig.drag(rig.at(1000.0, 1200.0), by);
+        assert_eq!(rig.wall.outline[2], Point::new(2400.0, 1500.0));
+        assert_eq!(rig.wall.outline[3], Point::new(0.0, 1500.0));
+        assert_eq!(rig.selection, Some(Selection::Edge(RingId::Outline, 2)));
+    }
+
+    #[test]
+    fn dragging_bare_canvas_slides_the_view_and_nothing_else() {
+        let mut rig = Rig::new();
+        let before = rig.canvas.view;
+        rig.drag(rig.at(1200.0, 600.0), egui::Vec2::new(55.0, 0.0));
+        assert_eq!(rig.wall, Wall::rectangle(2400.0, 1200.0));
+        assert_eq!(rig.selection, None);
+        let slid = before.centre.x - rig.canvas.view.centre.x;
+        assert!((slid - 55.0 / before.scale).abs() < 1e-6, "{slid}");
+        assert_eq!(rig.canvas.view.centre.y, before.centre.y);
+    }
+
+    #[test]
+    fn a_click_selects_and_a_click_elsewhere_deselects() {
+        let mut rig = Rig::new();
+        rig.click(rig.at(2400.0, 500.0));
+        assert_eq!(rig.selection, Some(Selection::Edge(RingId::Outline, 1)));
+        rig.click(rig.at(0.0, 0.0));
+        assert_eq!(rig.selection, Some(Selection::Vertex(RingId::Outline, 0)));
+        rig.click(rig.at(1200.0, 600.0));
+        assert_eq!(rig.selection, None);
+        assert_eq!(rig.wall, Wall::rectangle(2400.0, 1200.0));
+    }
+
+    #[test]
+    fn a_double_click_on_an_edge_adds_a_point_there() {
+        let mut rig = Rig::new();
+        let pos = rig.at(803.0, 0.0);
+        rig.click(pos);
+        rig.button(pos, true);
+        rig.button(pos, false);
+        assert_eq!(rig.wall.outline.len(), 5);
+        assert!(rig.wall.outline[1].distance(Point::new(800.0, 0.0)) < 1e-9);
+        assert_eq!(rig.selection, Some(Selection::Vertex(RingId::Outline, 1)));
+    }
+
+    #[test]
+    fn lengths_drop_a_needless_decimal() {
+        assert_eq!(millimetres(1200.0), "1200");
+        assert_eq!(millimetres(1200.04), "1200");
+        assert_eq!(millimetres(2500.25), "2500.3");
+        assert_eq!(millimetres(0.5), "0.5");
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "hsw-app"
+description = "The Honeycomb Storage Wall planner: native and WebAssembly."
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+hsw-core = { path = "../hsw-core" }
+eframe = { version = "0.35", default-features = false, features = ["glow", "default_fonts", "persistence"] }
+rfd = "0.18"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"
+
+[features]
+# Development only: `EFRAME_SCREENSHOT_TO=shot.png cargo run --features screenshot`
+# draws one frame, saves it and exits.
+screenshot = ["eframe/__screenshot"]
