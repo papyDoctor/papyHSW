@@ -9,11 +9,15 @@ use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use hsw_core::Point;
 use hsw_core::layout::Layout;
 use hsw_core::plates::{self, Plates};
-use hsw_core::wall::{LoadError, Problem, RingId, Wall, rectangle};
+use hsw_core::solid::{self, Part};
+use hsw_core::{export, wall};
+use wall::{LoadError, Problem, RingId, Wall, rectangle};
 
 /// Where the wall is kept between sessions.
 const STORAGE_KEY: &str = "wall";
 const FILE_NAME: &str = "mur.json";
+const THREE_MF_NAME: &str = "mur-3mf.zip";
+const STL_NAME: &str = "mur-stl.zip";
 /// The snap steps on offer, in millimetres. Zero is no snapping.
 const SNAP_STEPS: [f64; 6] = [0.0, 1.0, 5.0, 10.0, 50.0, 100.0];
 /// The side of a newly added hole.
@@ -102,6 +106,14 @@ impl App {
         self.selection = Some(Selection::Hole(self.wall.holes.len() - 1));
     }
 
+    /// The plates of the wall as it is this instant, ready to print.
+    fn parts(&self) -> Vec<Part> {
+        let layout = Layout::of(&self.wall);
+        plates::split(&self.wall, &layout)
+            .map(|plates| solid::parts(&self.wall, &layout, &plates))
+            .unwrap_or_default()
+    }
+
     fn receive_file(&mut self) {
         match self.files.arrived() {
             Some(Ok(json)) => match Wall::from_json(&json) {
@@ -160,8 +172,29 @@ impl App {
                 self.files.open(ui.ctx());
             }
             if ui.button("Enregistrer…").clicked() {
-                self.files.save(ui.ctx(), FILE_NAME, self.wall.to_json());
+                let json = self.wall.to_json().into_bytes();
+                self.files.save(ui.ctx(), FILE_NAME, json);
             }
+            let printable = self.plates.as_ref().is_some_and(|p| !p.plates.is_empty())
+                && self.wall.problems().is_empty();
+            ui.add_enabled_ui(printable, |ui| {
+                ui.menu_button("Exporter", |ui| {
+                    if ui
+                        .button("3MF : un fichier par plaque, dans un zip…")
+                        .clicked()
+                    {
+                        let file = export::three_mf_archive(&self.parts());
+                        self.files.save(ui.ctx(), THREE_MF_NAME, file);
+                    }
+                    if ui
+                        .button("STL : un fichier par plaque, dans un zip…")
+                        .clicked()
+                    {
+                        let file = export::stl_archive(&self.parts());
+                        self.files.save(ui.ctx(), STL_NAME, file);
+                    }
+                });
+            });
             ui.separator();
             let undo = ui.add_enabled(self.history.can_undo(), egui::Button::new("Annuler"));
             if undo.clicked() {

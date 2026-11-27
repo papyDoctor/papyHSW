@@ -41,9 +41,10 @@ impl Files {
         }
     }
 
-    pub fn save(&self, _ctx: &egui::Context, name: &str, contents: String) {
+    pub fn save(&self, _ctx: &egui::Context, name: &str, contents: Vec<u8>) {
+        let extension = name.rsplit('.').next().unwrap_or_default();
         let dialog = rfd::FileDialog::new()
-            .add_filter(FILTER.0, FILTER.1)
+            .add_filter(extension, &[extension])
             .set_file_name(name);
         if let Some(path) = dialog.save_file()
             && let Err(error) = std::fs::write(&path, contents)
@@ -67,12 +68,12 @@ impl Files {
     }
 
     /// In a browser this is a download.
-    pub fn save(&self, ctx: &egui::Context, name: &str, contents: String) {
+    pub fn save(&self, ctx: &egui::Context, name: &str, contents: Vec<u8>) {
         let (sender, ctx) = (self.sender.clone(), ctx.clone());
         let dialog = rfd::AsyncFileDialog::new().set_file_name(name);
         wasm_bindgen_futures::spawn_local(async move {
             if let Some(file) = dialog.save_file().await
-                && let Err(error) = file.write(contents.as_bytes()).await
+                && let Err(error) = file.write(&contents).await
             {
                 let _ = sender.send(Err(error.to_string()));
                 ctx.request_repaint();

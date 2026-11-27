@@ -66,33 +66,46 @@ impl Bounds {
     }
 }
 
+/// The part of `ring` at least `inset` to the left of the line from `a` to
+/// `b`.
+///
+/// Exact for a convex ring. A concave one can come out with edges doubled
+/// back along the cut; those enclose nothing, so its area is still right.
+pub fn keep_left_of(ring: &[Point], a: Point, b: Point, inset: f64) -> Vec<Point> {
+    let length = a.distance(b);
+    let side = |p: Point| cross(b - a, p - a) / length - inset;
+    let mut kept = Vec::with_capacity(ring.len() + 4);
+    for (p, q) in edges(ring) {
+        let (p_side, q_side) = (side(p), side(q));
+        if p_side >= 0.0 {
+            kept.push(p);
+        }
+        if p_side * q_side < 0.0 {
+            let t = p_side / (p_side - q_side);
+            kept.push(Point::new(p.x + t * (q.x - p.x), p.y + t * (q.y - p.y)));
+        }
+    }
+    kept
+}
+
 /// The area of the part of `ring` that lies inside `window`, a convex polygon
 /// running counter-clockwise. `ring` may be any simple polygon, either way
 /// round.
 pub fn area_within(ring: &[Point], window: &[Point]) -> f64 {
-    // Sutherland–Hodgman: cut the ring down by each side of the window in
-    // turn. A concave ring can come out with edges doubled back along the
-    // cut, but those enclose nothing, so the area is still right.
+    // Sutherland–Hodgman: cut the ring down by each side of the window in turn.
     let mut kept = ring.to_vec();
     for (a, b) in edges(window) {
-        let side = |p: Point| cross(b - a, p - a);
-        let mut next = Vec::with_capacity(kept.len() + 4);
-        for (p, q) in edges(&kept) {
-            let (p_side, q_side) = (side(p), side(q));
-            if p_side >= 0.0 {
-                next.push(p);
-            }
-            if p_side * q_side < 0.0 {
-                let t = p_side / (p_side - q_side);
-                next.push(Point::new(p.x + t * (q.x - p.x), p.y + t * (q.y - p.y)));
-            }
-        }
-        if next.len() < 3 {
+        kept = keep_left_of(&kept, a, b, 0.0);
+        if kept.len() < 3 {
             return 0.0;
         }
-        kept = next;
     }
     signed_area(&kept).abs()
+}
+
+/// The distance from `p` to the segment `a`–`b`.
+pub fn distance_to_segment(p: Point, a: Point, b: Point) -> f64 {
+    p.distance(closest_on_segment(p, a, b))
 }
 
 /// Whether `p` is inside the ring. Unspecified for a point exactly on an edge.
@@ -312,6 +325,23 @@ mod tests {
         }
         let triangle = [p(0.0, 0.0), p(4.0, 0.0), p(0.0, 4.0)];
         assert!((area_within(&square(), &triangle) - 8.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn keeping_left_of_a_line_cuts_a_convex_ring_exactly() {
+        let (a, b) = (p(0.0, 20.0), p(0.0, -20.0));
+        // Left of a line running down the y axis is x >= 0; inset 4, x >= 4.
+        let kept = keep_left_of(&square(), a, b, 4.0);
+        assert_eq!(
+            kept,
+            [p(4.0, 0.0), p(10.0, 0.0), p(10.0, 10.0), p(4.0, 10.0)]
+        );
+        assert_eq!(keep_left_of(&square(), a, b, -1.0), square());
+        assert!(keep_left_of(&square(), a, b, 11.0).is_empty());
+        assert_eq!(
+            distance_to_segment(p(3.0, 25.0), a, b),
+            (9.0f64 + 25.0).sqrt()
+        );
     }
 
     #[test]

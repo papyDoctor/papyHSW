@@ -5,10 +5,13 @@
 //! the wall and z grows toward the room.
 
 pub mod dims;
+pub mod export;
 pub mod hex;
 pub mod layout;
+pub mod mesh;
 pub mod plates;
 pub mod polygon;
+pub mod solid;
 pub mod stl;
 pub mod wall;
 

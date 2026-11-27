@@ -216,3 +216,88 @@ fn the_insert_enters_through_the_flare() {
         "the insert fits either way: orientation not proven"
     );
 }
+
+/// The volume a mesh encloses.
+fn volume(mesh: &[Triangle]) -> f64 {
+    let six_times: f64 = mesh
+        .iter()
+        .map(|triangle| {
+            let [a, b, c] = triangle.map(|v| v.map(f64::from));
+            a[0] * (b[1] * c[2] - b[2] * c[1])
+                + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])
+        })
+        .sum();
+    six_times.abs() / 6.0
+}
+
+#[test]
+fn a_generated_plate_is_the_designer_s_plate() {
+    use hsw_core::layout::{Kind, Layout, Placed};
+    use hsw_core::plates::split;
+    use hsw_core::solid::plate_mesh;
+    use hsw_core::wall::{Wall, rectangle};
+
+    // The same block of whole cells as each original plate, on a wall far
+    // larger than it, so that nothing is cut.
+    let ground = Wall::new(
+        rectangle(Point::new(-1000.0, -1000.0), 3000.0, 3000.0),
+        vec![],
+    );
+    for (name, columns, rows) in PLATES {
+        let original = fixture(name);
+        let mut cells = Vec::new();
+        for q in 0..columns as i32 {
+            for row in 0..rows as i32 {
+                let cell = Cell::new(q, row - q.div_euclid(2));
+                cells.push(Placed {
+                    cell,
+                    kind: Kind::Whole,
+                    covered: 1.0,
+                });
+            }
+        }
+        cells.sort_by_key(|placed| placed.cell);
+        let layout = Layout {
+            origin: Point::new(0.0, 0.0),
+            cells,
+        };
+        let mut wall = ground.clone();
+        wall.bed.width = 1000.0;
+        wall.bed.depth = 1000.0;
+        let plates = split(&wall, &layout).unwrap();
+        assert_eq!(plates.plates.len(), 1, "{name}");
+        let ours = plate_mesh(&wall, &layout, &plates.plates[0]);
+        assert!(ours.is_closed(), "{name}");
+
+        // Same material, to five parts in a hundred thousand. What is left
+        // is the original's edge: drawn with regular hexagons, which are
+        // 0.0003 mm wider than the tiles of a lattice squashed to 20.438.
+        let (theirs, built) = (volume(&original), ours.volume());
+        assert!(
+            (built - theirs).abs() < 5e-5 * theirs,
+            "{name}: {built} / {theirs}"
+        );
+
+        // Same size. The larger original is drawn turned a quarter.
+        let (low, high) = ours.bounds().unwrap();
+        let mut size = [high[0] - low[0], high[1] - low[1]];
+        let xs = || original.iter().flatten().map(|v| f64::from(v[0]));
+        let ys = || original.iter().flatten().map(|v| f64::from(v[1]));
+        let span = |values: &dyn Fn() -> Box<dyn Iterator<Item = f64>>| {
+            values().fold(f64::MIN, f64::max) - values().fold(f64::MAX, f64::min)
+        };
+        let mut their_size = [
+            span(&|| Box::new(xs()) as Box<dyn Iterator<Item = f64>>),
+            span(&|| Box::new(ys()) as Box<dyn Iterator<Item = f64>>),
+        ];
+        size.sort_by(f64::total_cmp);
+        their_size.sort_by(f64::total_cmp);
+        for axis in 0..2 {
+            assert!(
+                (size[axis] - their_size[axis]).abs() < 1e-3,
+                "{name}: {size:?} / {their_size:?}"
+            );
+        }
+    }
+}

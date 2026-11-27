@@ -56,6 +56,32 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Triangle>, StlError> {
         .collect())
 }
 
+/// A mesh as a binary STL. Coordinates are rounded to `f32`, as the format
+/// requires; each facet carries its normal.
+pub fn write(mesh: &crate::mesh::Mesh) -> Vec<u8> {
+    let mut bytes = vec![0u8; HEADER];
+    bytes.extend((mesh.triangles.len() as u32).to_le_bytes());
+    for &triangle in &mesh.triangles {
+        let [a, b, c] = mesh.corners(triangle);
+        let (u, v): ([f64; 3], [f64; 3]) = (
+            std::array::from_fn(|axis| b[axis] - a[axis]),
+            std::array::from_fn(|axis| c[axis] - a[axis]),
+        );
+        let normal = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let length = normal.iter().map(|n| n * n).sum::<f64>().sqrt();
+        let normal = normal.map(|n| if length > 0.0 { n / length } else { 0.0 });
+        for value in [normal, a, b, c].into_iter().flatten() {
+            bytes.extend((value as f32).to_le_bytes());
+        }
+        bytes.extend([0u8, 0]);
+    }
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,5 +116,30 @@ mod tests {
             parse(&truncated),
             Err(StlError::LengthMismatch { declared: 1, .. })
         ));
+    }
+
+    #[test]
+    fn what_is_written_reads_back() {
+        let mesh = crate::mesh::Mesh {
+            vertices: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 3.0, 0.5]],
+            triangles: vec![[0, 1, 2], [2, 1, 0]],
+        };
+        let bytes = write(&mesh);
+        assert_eq!(bytes.len(), HEADER + 4 + 2 * RECORD);
+        let triangles = parse(&bytes).unwrap();
+        assert_eq!(
+            triangles[0],
+            [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 3.0, 0.5]]
+        );
+        assert_eq!(
+            triangles[1],
+            [[0.0, 3.0, 0.5], [2.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+        );
+        // The first facet's normal: unit length, and square to the x axis.
+        let float = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let normal = [float(84), float(88), float(92)];
+        assert_eq!(normal[0], 0.0);
+        assert!((normal.iter().map(|n| n * n).sum::<f32>() - 1.0).abs() < 1e-6);
+        assert!(normal[2] > 0.0);
     }
 }

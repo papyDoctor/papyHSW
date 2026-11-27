@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, HashMap};
 
 /// The width of one tile, corner to corner.
 const TILE_WIDTH: f64 = COLUMN_STEP * 4.0 / 3.0;
+/// The least wall a plate must hold, in cells: anything less is a scrap.
+pub const SMALLEST_PLATE: f64 = 1.0;
 /// Slack for a bed that is exactly the size of a block.
 const EXACT_FIT: f64 = 1e-9;
 
@@ -104,6 +106,10 @@ fn row(cell: Cell) -> i32 {
 /// A block that the wall separates into pieces (round a hole, across a
 /// notch) gives one plate per piece. Pieces are told apart by which cells are
 /// neighbours, which misses a cut narrower than a cell.
+///
+/// A piece holding less wall than one cell covers is a scrap: too small to
+/// hold anything and too frail to print. It is left out, and that corner of
+/// the wall stays bare.
 pub fn split(wall: &Wall, layout: &Layout) -> Option<Plates> {
     let block = Block::for_bed(wall.bed)?;
     let wall_bounds = Bounds::of(wall.outline.iter().copied());
@@ -123,6 +129,9 @@ pub fn split(wall: &Wall, layout: &Layout) -> Option<Plates> {
     let mut plates = Vec::new();
     for ((row, column), cells) in blocks {
         for piece in pieces(cells) {
+            if piece.iter().map(|placed| placed.covered).sum::<f64>() < SMALLEST_PLATE {
+                continue;
+            }
             let corners = piece.iter().flat_map(|placed| layout.tile(placed.cell));
             let mut bounds = Bounds::of(corners).expect("a piece has cells");
             if let Some(wall) = wall_bounds {
@@ -310,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn every_cell_is_on_exactly_one_plate() {
+    fn every_cell_is_on_one_plate_or_in_a_scrap() {
         let (layout, plates) = plates_of(&attic());
         let mut seen = HashSet::new();
         for (index, plate) in plates.plates.iter().enumerate() {
@@ -320,8 +329,32 @@ mod tests {
                 assert_eq!(plates.plate_of(placed.cell), Some(index));
             }
         }
-        assert_eq!(seen.len(), layout.cells.len());
         assert_eq!(plates.plate_of(Cell::new(-999, 0)), None);
+        // What is on no plate is scraps: cut cells, and not much of them.
+        let left_out = layout.cells.iter().filter(|c| !seen.contains(&c.cell));
+        let scrap: f64 = left_out.clone().map(|c| c.covered).sum();
+        assert!(left_out.clone().all(|c| c.kind == Kind::Cut));
+        assert!(scrap < 0.002 * layout.cells.len() as f64, "{scrap}");
+    }
+
+    #[test]
+    fn a_scrap_is_not_a_plate() {
+        let cell = |q, r, covered| Placed {
+            cell: Cell::new(q, r),
+            kind: Kind::Cut,
+            covered,
+        };
+        let wall = Wall::rectangle(1.0, 1.0);
+        let scrap = Layout {
+            origin: p(0.0, 0.0),
+            cells: vec![cell(0, 0, 0.5), cell(0, 1, 0.4)],
+        };
+        assert!(split(&wall, &scrap).unwrap().plates.is_empty());
+        let enough = Layout {
+            origin: p(0.0, 0.0),
+            cells: vec![cell(0, 0, 0.5), cell(0, 1, 0.5)],
+        };
+        assert_eq!(split(&wall, &enough).unwrap().plates.len(), 1);
     }
 
     #[test]
