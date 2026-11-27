@@ -83,6 +83,20 @@ impl Cell {
     }
 }
 
+/// The lattice looks the same shifted by any whole number of cells. This
+/// brings a shift back to its smallest equivalent: x in [0, `COLUMN_STEP`)
+/// and y in [0, `PITCH`).
+pub fn reduce(shift: Point) -> Point {
+    let columns = (shift.x / COLUMN_STEP).floor();
+    let x = shift.x - columns * COLUMN_STEP;
+    let y = (shift.y - columns * PITCH / 2.0).rem_euclid(PITCH);
+    // Rounding can land a value just under a period exactly on it.
+    Point::new(
+        if x < COLUMN_STEP { x.max(0.0) } else { 0.0 },
+        if y < PITCH { y } else { 0.0 },
+    )
+}
+
 /// A regular flat-top hexagon of the given width across flats, counter-clockwise
 /// from the right-hand corner. This is the shape of a bore at one height.
 pub fn regular_hexagon(centre: Point, across_flats: f64) -> [Point; 6] {
@@ -190,6 +204,30 @@ mod tests {
         for k in 0..6 {
             assert!(tile[k].distance(regular[k]) < 2e-4);
         }
+    }
+
+    #[test]
+    fn a_reduced_shift_is_small_and_equivalent() {
+        for (x, y) in [
+            (0.0, 0.0),
+            (5.0, 7.0),
+            (25.0, 3.0),
+            (-1.0, -1.0),
+            (1234.5, -678.9),
+        ] {
+            let shift = Point::new(x, y);
+            let reduced = reduce(shift);
+            assert!((0.0..COLUMN_STEP).contains(&reduced.x), "{reduced:?}");
+            assert!((0.0..PITCH).contains(&reduced.y), "{reduced:?}");
+            // Equivalent: what was dropped is the centre of some cell.
+            let dropped = Point::new(shift.x - reduced.x, shift.y - reduced.y);
+            assert!(
+                Cell::at(dropped).centre().distance(dropped) < 1e-9,
+                "{shift:?}"
+            );
+        }
+        assert_eq!(reduce(Point::new(3.0, 4.0)), Point::new(3.0, 4.0));
+        assert!(reduce(Cell::new(2, 5).centre()).distance(Point::new(0.0, 0.0)) < 1e-9);
     }
 
     #[test]

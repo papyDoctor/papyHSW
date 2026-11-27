@@ -5,6 +5,9 @@ use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Ui,
 };
 use hsw_core::Point;
+use hsw_core::dims::{PITCH, PLATE_THICKNESS, bore_across_flats};
+use hsw_core::hex;
+use hsw_core::layout::{Kind, Layout};
 use hsw_core::polygon::{self, Bounds};
 use hsw_core::wall::{RingId, Wall};
 
@@ -14,6 +17,11 @@ const REACH: f64 = 8.0;
 const MARGIN: f32 = 70.0;
 /// Edges shorter than this on screen are not labelled with their length.
 const SHORTEST_LABELLED: f32 = 46.0;
+/// Cells smaller than this on screen are not drawn: they would be a blur.
+const SMALLEST_CELL: f32 = 2.5;
+/// Cells at least this large on screen get the outline of their tile drawn
+/// where the wall cuts them.
+const OUTLINED_CELL: f32 = 8.0;
 
 /// Which part of the wall the window shows.
 ///
@@ -79,6 +87,9 @@ enum Drag {
     /// Moving the selection: where the pointer took it, and its ring as it
     /// was then.
     Move { press: Point, original: Vec<Point> },
+    /// Sliding the honeycomb under the wall: where the pointer took it, and
+    /// the lattice origin as it was then.
+    Slide { press: Point, original: Point },
 }
 
 pub struct Canvas {
@@ -110,6 +121,7 @@ impl Canvas {
         selection: &mut Option<Selection>,
         snap: f64,
         faulty: &[RingId],
+        honeycomb: Option<&Layout>,
     ) {
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
@@ -138,15 +150,20 @@ impl Canvas {
                 .map(|pos| view.to_wall(rect, pos))
                 .filter(|_| response.drag_started_by(PointerButton::Primary));
             let taken = press.and_then(|p| pick(wall, p, reach).map(|s| (p, s)));
-            self.drag = Some(match taken {
-                Some((press, taken)) => {
+            let shift = ui.input(|i| i.modifiers.shift);
+            self.drag = Some(match (press, taken) {
+                (Some(press), _) if shift => Drag::Slide {
+                    press,
+                    original: wall.lattice_origin,
+                },
+                (_, Some((press, taken))) => {
                     *selection = Some(taken);
                     Drag::Move {
                         press,
                         original: wall.ring(taken.ring()).to_vec(),
                     }
                 }
-                None => Drag::Pan,
+                _ => Drag::Pan,
             });
         }
         if response.dragged() {
@@ -161,6 +178,12 @@ impl Canvas {
                     {
                         let by = view.to_wall(rect, pos) - *press;
                         selection::move_from(wall, moving, original, by, snap);
+                    }
+                }
+                Some(Drag::Slide { press, original }) => {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let by = view.to_wall(rect, pos) - *press;
+                        wall.lattice_origin = hex::reduce(*original + by);
                     }
                 }
                 None => {}
@@ -196,7 +219,7 @@ impl Canvas {
             view: self.view,
             palette: Palette::of(ui.visuals()),
         }
-        .paint(wall, *selection, highlighted, faulty);
+        .paint(wall, *selection, highlighted, faulty, honeycomb);
     }
 }
 
@@ -206,6 +229,7 @@ struct Palette {
     faint: Color32,
     accent: Color32,
     fault: Color32,
+    cut: Color32,
 }
 
 impl Palette {
@@ -216,6 +240,7 @@ impl Palette {
             faint: visuals.text_color(),
             accent: visuals.hyperlink_color,
             fault: visuals.error_fg_color,
+            cut: visuals.warn_fg_color,
         }
     }
 }
@@ -234,10 +259,14 @@ impl Painting<'_> {
         selection: Option<Selection>,
         highlighted: Option<Selection>,
         faulty: &[RingId],
+        honeycomb: Option<&Layout>,
     ) {
         self.painter
             .rect_filled(self.rect, 0.0, self.palette.background);
         self.grid();
+        if let Some(layout) = honeycomb {
+            self.honeycomb(layout);
+        }
         for (id, ring) in wall.rings() {
             let whole_ring = |s: Option<Selection>| s.is_some() && s == hole_selection(id);
             let colour = if faulty.contains(&id) {
@@ -321,6 +350,45 @@ impl Painting<'_> {
             let y = self.screen(Point::new(0.0, n as f64 * step)).y;
             self.painter.hline(self.rect.x_range(), y, stroke(n));
         }
+    }
+
+    /// Each cell as the opening an insert goes into, seen from the room.
+    /// Cells the wall cuts are in another colour and, close up, show the
+    /// outline of the whole tile, so that what is lost to the cut can be seen.
+    fn honeycomb(&self, layout: &Layout) {
+        let size = (PITCH * self.view.scale) as f32;
+        if size < SMALLEST_CELL {
+            return;
+        }
+        let visible = self.rect.expand(size);
+        let opening = bore_across_flats(PLATE_THICKNESS);
+        let whole = self.palette.accent.gamma_multiply(0.45);
+        let cut = self.palette.cut.gamma_multiply(0.45);
+        let mut openings = egui::Mesh::default();
+        for placed in &layout.cells {
+            let centre = layout.centre(placed.cell);
+            if !visible.contains(self.screen(centre)) {
+                continue;
+            }
+            let colour = match placed.kind {
+                Kind::Whole => whole,
+                Kind::Cut => cut,
+            };
+            let first = openings.vertices.len() as u32;
+            for corner in hex::regular_hexagon(centre, opening) {
+                openings.colored_vertex(self.screen(corner), colour);
+            }
+            for k in 1..5 {
+                openings.add_triangle(first, first + k, first + k + 1);
+            }
+            if placed.kind == Kind::Cut && size >= OUTLINED_CELL {
+                let tile = layout.tile(placed.cell).map(|p| self.screen(p));
+                let stroke = Stroke::new(1.0, self.palette.cut);
+                self.painter
+                    .add(egui::Shape::closed_line(tile.to_vec(), stroke));
+            }
+        }
+        self.painter.add(openings);
     }
 
     /// The length of each edge, written beside it on the side away from the
@@ -461,6 +529,7 @@ mod tests {
         canvas: Canvas,
         wall: Wall,
         selection: Option<Selection>,
+        modifiers: egui::Modifiers,
         frames: u32,
     }
 
@@ -473,6 +542,7 @@ mod tests {
                 canvas: Canvas::new(),
                 wall: Wall::rectangle(2400.0, 1200.0),
                 selection: None,
+                modifiers: egui::Modifiers::NONE,
                 frames: 0,
             };
             rig.frame(vec![]);
@@ -483,13 +553,14 @@ mod tests {
             let input = egui::RawInput {
                 screen_rect: Some(WINDOW),
                 time: Some(f64::from(self.frames) / 60.0),
+                modifiers: self.modifiers,
                 events,
                 ..Default::default()
             };
             self.frames += 1;
             let _ = self.ctx.run_ui(input, |ui| {
                 self.canvas
-                    .show(ui, &mut self.wall, &mut self.selection, 10.0, &[]);
+                    .show(ui, &mut self.wall, &mut self.selection, 10.0, &[], None);
             });
         }
 
@@ -508,7 +579,7 @@ mod tests {
                 pos,
                 button: PointerButton::Primary,
                 pressed,
-                modifiers: egui::Modifiers::NONE,
+                modifiers: self.modifiers,
             }]);
         }
 
@@ -579,6 +650,25 @@ mod tests {
         let slid = before.centre.x - rig.canvas.view.centre.x;
         assert!((slid - 55.0 / before.scale).abs() < 1e-6, "{slid}");
         assert_eq!(rig.canvas.view.centre.y, before.centre.y);
+    }
+
+    #[test]
+    fn dragging_with_shift_slides_the_honeycomb_and_nothing_else() {
+        let mut rig = Rig::new();
+        rig.modifiers = egui::Modifiers::SHIFT;
+        let before = rig.canvas.view;
+        // From a corner of the wall, which without shift would move it.
+        let by = egui::Vec2::new((5.0 * before.scale) as f32, (-30.0 * before.scale) as f32);
+        rig.drag(rig.at(2400.0, 1200.0), by);
+        // 30 mm up is more than a cell: it comes back as the equivalent 6.4.
+        let origin = rig.wall.lattice_origin;
+        assert!(
+            origin.distance(Point::new(5.0, 30.0 - PITCH)) < 1e-3,
+            "{origin:?}"
+        );
+        assert_eq!(rig.wall.outline, Wall::rectangle(2400.0, 1200.0).outline);
+        assert_eq!(rig.selection, None);
+        assert_eq!(rig.canvas.view, before);
     }
 
     #[test]

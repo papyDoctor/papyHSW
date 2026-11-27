@@ -278,10 +278,7 @@ mod tests {
         assert_eq!((new, wall.outline[1]), (1, p(800.0, 0.0)));
         assert_eq!(wall.outline.len(), 5);
         // A slope: the point stays on the line, 500 from the edge's start.
-        let mut wall = Wall {
-            outline: vec![p(0.0, 0.0), p(3000.0, 4000.0), p(0.0, 4000.0)],
-            holes: vec![],
-        };
+        let mut wall = Wall::new(vec![p(0.0, 0.0), p(3000.0, 4000.0), p(0.0, 4000.0)], vec![]);
         split_edge(&mut wall, RingId::Outline, 0, p(310.0, 390.0), 100.0);
         assert!(wall.outline[1].distance(p(300.0, 400.0)) < 1e-9);
         // The last edge: the new point goes at the end of the ring.

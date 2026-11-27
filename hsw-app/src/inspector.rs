@@ -4,6 +4,8 @@ use crate::canvas::millimetres;
 use crate::selection::{self, Selection};
 use eframe::egui::{DragValue, Grid, Ui};
 use hsw_core::Point;
+use hsw_core::hex;
+use hsw_core::layout::{Kind, Layout};
 use hsw_core::polygon::{self, Bounds};
 use hsw_core::wall::{Problem, RingId, Wall};
 
@@ -36,9 +38,10 @@ impl Inspector {
         wall: &mut Wall,
         selection: &mut Option<Selection>,
         problems: &[Problem],
+        honeycomb: Option<&Layout>,
     ) {
         match *selection {
-            None => whole_wall(ui, wall),
+            None => whole_wall(ui, wall, honeycomb),
             Some(Selection::Vertex(ring, i)) => vertex(ui, wall, ring, i),
             Some(Selection::Edge(ring, i)) => {
                 if let Some(new) = self.edge(ui, wall, ring, i) {
@@ -107,7 +110,7 @@ impl Inspector {
     }
 }
 
-fn whole_wall(ui: &mut Ui, wall: &Wall) {
+fn whole_wall(ui: &mut Ui, wall: &mut Wall, honeycomb: Option<&Layout>) {
     ui.heading("Mur");
     ui.add_space(8.0);
     Grid::new("wall").num_columns(2).show(ui, |ui| {
@@ -136,11 +139,44 @@ fn whole_wall(ui: &mut Ui, wall: &Wall) {
         ui.end_row();
     });
     ui.add_space(12.0);
+    ui.heading("Nid d'abeille");
+    ui.add_space(8.0);
+    let mut origin = wall.lattice_origin;
+    let shift = |value| {
+        DragValue::new(value)
+            .speed(0.1)
+            .max_decimals(2)
+            .suffix(" mm")
+    };
+    Grid::new("honeycomb").num_columns(2).show(ui, |ui| {
+        let slides = "Fait glisser tout le nid d'abeille sous le contour.";
+        ui.label("Décalage X");
+        ui.add(shift(&mut origin.x)).on_hover_text(slides);
+        ui.end_row();
+        ui.label("Décalage Y");
+        ui.add(shift(&mut origin.y)).on_hover_text(slides);
+        ui.end_row();
+        let count = |kind| match honeycomb {
+            Some(layout) => layout.count(kind).to_string(),
+            None => "—".to_owned(),
+        };
+        ui.label("Cellules entières");
+        ui.label(count(Kind::Whole));
+        ui.end_row();
+        ui.label("Cellules coupées");
+        ui.label(count(Kind::Cut));
+        ui.end_row();
+    });
+    if origin != wall.lattice_origin {
+        wall.lattice_origin = hex::reduce(origin);
+    }
+    ui.add_space(12.0);
     for hint in [
         "Glisser un sommet, une arête ou un trou pour le déplacer.",
         "Double-clic sur une arête : y ajouter un sommet.",
         "Cliquer un sommet ou une arête pour saisir ses cotes.",
         "Flèches : décaler la sélection. Suppr : la supprimer.",
+        "Maj + glisser : faire glisser le nid d'abeille.",
         "Molette : zoom. Glisser dans le vide : déplacer la vue.",
     ] {
         ui.weak(hint);

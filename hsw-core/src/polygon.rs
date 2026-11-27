@@ -66,6 +66,35 @@ impl Bounds {
     }
 }
 
+/// The area of the part of `ring` that lies inside `window`, a convex polygon
+/// running counter-clockwise. `ring` may be any simple polygon, either way
+/// round.
+pub fn area_within(ring: &[Point], window: &[Point]) -> f64 {
+    // Sutherland–Hodgman: cut the ring down by each side of the window in
+    // turn. A concave ring can come out with edges doubled back along the
+    // cut, but those enclose nothing, so the area is still right.
+    let mut kept = ring.to_vec();
+    for (a, b) in edges(window) {
+        let side = |p: Point| cross(b - a, p - a);
+        let mut next = Vec::with_capacity(kept.len() + 4);
+        for (p, q) in edges(&kept) {
+            let (p_side, q_side) = (side(p), side(q));
+            if p_side >= 0.0 {
+                next.push(p);
+            }
+            if p_side * q_side < 0.0 {
+                let t = p_side / (p_side - q_side);
+                next.push(Point::new(p.x + t * (q.x - p.x), p.y + t * (q.y - p.y)));
+            }
+        }
+        if next.len() < 3 {
+            return 0.0;
+        }
+        kept = next;
+    }
+    signed_area(&kept).abs()
+}
+
 /// Whether `p` is inside the ring. Unspecified for a point exactly on an edge.
 pub fn contains(ring: &[Point], p: Point) -> bool {
     let mut inside = false;
@@ -236,6 +265,53 @@ mod tests {
             assert!(!contains(&ring, p(-1.0, 5.0)));
             assert!(!contains(&ring, p(11.0, 2.0)));
         }
+    }
+
+    #[test]
+    fn area_within_a_window() {
+        let window = |x: f64, y: f64, size: f64| {
+            vec![
+                p(x, y),
+                p(x + size, y),
+                p(x + size, y + size),
+                p(x, y + size),
+            ]
+        };
+        for ring in [ell(), reversed(ell())] {
+            assert_eq!(
+                area_within(&ring, &window(-5.0, -5.0, 30.0)),
+                75.0,
+                "all of it"
+            );
+            assert_eq!(
+                area_within(&ring, &window(1.0, 1.0, 2.0)),
+                4.0,
+                "window inside"
+            );
+            assert_eq!(area_within(&ring, &window(20.0, 0.0, 5.0)), 0.0, "apart");
+            assert_eq!(
+                area_within(&ring, &window(6.0, 6.0, 3.0)),
+                0.0,
+                "in the notch"
+            );
+            assert_eq!(
+                area_within(&ring, &window(4.0, 4.0, 2.0)),
+                3.0,
+                "over the corner"
+            );
+            assert_eq!(
+                area_within(&ring, &window(10.0, 0.0, 5.0)),
+                0.0,
+                "sharing an edge"
+            );
+            // Across both arms of the L: the cut-down ring doubles back.
+            assert_eq!(
+                area_within(&ring, &window(3.0, 3.0, 10.0)),
+                2.0 * 7.0 + 2.0 * 5.0
+            );
+        }
+        let triangle = [p(0.0, 0.0), p(4.0, 0.0), p(0.0, 4.0)];
+        assert!((area_within(&square(), &triangle) - 8.0).abs() < 1e-12);
     }
 
     #[test]

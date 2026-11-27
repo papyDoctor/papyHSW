@@ -7,6 +7,7 @@ use crate::inspector::Inspector;
 use crate::selection::{self, Selection};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use hsw_core::Point;
+use hsw_core::layout::Layout;
 use hsw_core::wall::{LoadError, Problem, RingId, Wall, rectangle};
 
 /// Where the wall is kept between sessions.
@@ -29,6 +30,11 @@ pub struct App {
     inspector: Inspector,
     files: Files,
     snap: f64,
+    /// The honeycomb over `laid_out`, which is the wall as it was when the
+    /// cells were last worked out.
+    layout: Layout,
+    laid_out: Wall,
+    show_honeycomb: bool,
     /// The last thing that went wrong with a file.
     complaint: Option<String>,
 }
@@ -55,6 +61,9 @@ impl App {
             .unwrap_or_else(blank_wall);
         Self {
             history: History::new(&wall),
+            layout: Layout::of(&wall),
+            laid_out: wall.clone(),
+            show_honeycomb: true,
             wall,
             selection: None,
             canvas: Canvas::new(),
@@ -163,6 +172,7 @@ impl App {
             if ui.button("Cadrer").clicked() {
                 self.canvas.frame_wall = true;
             }
+            ui.checkbox(&mut self.show_honeycomb, "Nid d'abeille");
             ui.separator();
             ui.label("Aimantation");
             egui::ComboBox::from_id_salt("snap")
@@ -201,21 +211,42 @@ impl eframe::App for App {
         // Anything above may have swapped the wall for another.
         self.selection = self.selection.filter(|s| s.exists_in(&self.wall));
         let problems = self.wall.problems();
+        if self.wall != self.laid_out {
+            self.layout = Layout::of(&self.wall);
+            self.laid_out = self.wall.clone();
+        }
+        // A wall that crosses itself has no inside to put cells in.
+        let honeycomb = problems.is_empty().then_some(&self.layout);
         egui::Panel::right("inspector")
             .resizable(false)
             .exact_size(250.0)
             .show(ui, |ui| {
                 ui.add_space(6.0);
-                self.inspector
-                    .show(ui, &mut self.wall, &mut self.selection, &problems);
+                self.inspector.show(
+                    ui,
+                    &mut self.wall,
+                    &mut self.selection,
+                    &problems,
+                    honeycomb,
+                );
             });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 let faulty: Vec<RingId> = problems.iter().flat_map(rings_of).collect();
-                self.canvas
-                    .show(ui, &mut self.wall, &mut self.selection, self.snap, &faulty);
+                self.canvas.show(
+                    ui,
+                    &mut self.wall,
+                    &mut self.selection,
+                    self.snap,
+                    &faulty,
+                    honeycomb.filter(|_| self.show_honeycomb),
+                );
             });
+        if self.wall != self.laid_out {
+            // What was drawn is already out of date.
+            ctx.request_repaint();
+        }
 
         let at_rest = !ctx.input(|i| i.pointer.any_down()) && !ctx.text_edit_focused();
         if at_rest {

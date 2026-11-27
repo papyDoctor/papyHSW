@@ -6,6 +6,7 @@
 
 pub mod dims;
 pub mod hex;
+pub mod layout;
 pub mod polygon;
 pub mod stl;
 pub mod wall;
@@ -16,7 +17,7 @@ use std::ops::{Add, Sub};
 /// A point (or a displacement) in the wall plane, in millimetres.
 ///
 /// Written to files as `[x, y]`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "[f64; 2]", into = "[f64; 2]")]
 pub struct Point {
     pub x: f64,

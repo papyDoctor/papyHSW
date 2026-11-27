@@ -14,6 +14,11 @@ use serde::{Deserialize, Serialize};
 pub struct Wall {
     pub outline: Vec<Point>,
     pub holes: Vec<Vec<Point>>,
+    /// Where on the wall the centre of cell (0, 0) sits. Sliding it slides
+    /// the whole honeycomb under the outline, which changes which cells the
+    /// edges cut.
+    #[serde(default)]
+    pub lattice_origin: Point,
 }
 
 /// Names one ring of a wall.
@@ -67,12 +72,18 @@ struct FileOut<'a> {
 }
 
 impl Wall {
+    /// A wall with the honeycomb's cell (0, 0) centred on the origin.
+    pub fn new(outline: Vec<Point>, holes: Vec<Vec<Point>>) -> Wall {
+        Wall {
+            outline,
+            holes,
+            lattice_origin: Point::default(),
+        }
+    }
+
     /// A rectangular wall with its bottom-left corner at the origin.
     pub fn rectangle(width: f64, height: f64) -> Wall {
-        Wall {
-            outline: rectangle(Point::new(0.0, 0.0), width, height),
-            holes: Vec::new(),
-        }
+        Wall::new(rectangle(Point::new(0.0, 0.0), width, height), Vec::new())
     }
 
     /// Panics if `id` names a hole the wall does not have.
@@ -161,15 +172,17 @@ impl Wall {
             return Err(LoadError::NewerVersion(header.version));
         }
         let wall: Wall = serde_json::from_str(json).map_err(unreadable)?;
-        let sound = |ring: &[Point]| {
-            ring.len() >= 3 && ring.iter().all(|p| p.x.is_finite() && p.y.is_finite())
-        };
-        if wall.rings().all(|(_, ring)| sound(ring)) {
+        let sound = |ring: &[Point]| ring.len() >= 3 && ring.iter().all(|p| finite(*p));
+        if wall.rings().all(|(_, ring)| sound(ring)) && finite(wall.lattice_origin) {
             Ok(wall)
         } else {
             Err(LoadError::BadRing)
         }
     }
+}
+
+fn finite(p: Point) -> bool {
+    p.x.is_finite() && p.y.is_finite()
 }
 
 /// A counter-clockwise rectangle from its bottom-left corner.
@@ -192,16 +205,16 @@ mod tests {
 
     /// A gable: a wall under a two-sided roof, with a window in it.
     fn attic() -> Wall {
-        Wall {
-            outline: vec![
+        Wall::new(
+            vec![
                 p(0.0, 0.0),
                 p(4000.0, 0.0),
                 p(4000.0, 900.0),
                 p(2000.0, 2400.5),
                 p(0.0, 900.0),
             ],
-            holes: vec![rectangle(p(1700.0, 800.0), 600.0, 700.0)],
-        }
+            vec![rectangle(p(1700.0, 800.0), 600.0, 700.0)],
+        )
     }
 
     #[test]
@@ -302,7 +315,8 @@ mod tests {
 
     #[test]
     fn json_round_trips_exactly() {
-        let wall = attic();
+        let mut wall = attic();
+        wall.lattice_origin = p(3.25, -7.5);
         let json = wall.to_json();
         assert_eq!(Wall::from_json(&json), Ok(wall));
         assert!(json.contains("\"format\": \"honeycomb-wall\""));
@@ -314,8 +328,15 @@ mod tests {
         let json = serde_json::to_string(&Wall::rectangle(2.0, 1.0)).unwrap();
         assert_eq!(
             json,
-            r#"{"outline":[[0.0,0.0],[2.0,0.0],[2.0,1.0],[0.0,1.0]],"holes":[]}"#
+            r#"{"outline":[[0.0,0.0],[2.0,0.0],[2.0,1.0],[0.0,1.0]],"holes":[],"lattice_origin":[0.0,0.0]}"#
         );
+    }
+
+    #[test]
+    fn a_file_without_a_lattice_origin_gets_the_default() {
+        let json =
+            r#"{"format":"honeycomb-wall","version":1,"outline":[[0,0],[2,0],[0,1]],"holes":[]}"#;
+        assert_eq!(Wall::from_json(json).unwrap().lattice_origin, p(0.0, 0.0));
     }
 
     #[test]
