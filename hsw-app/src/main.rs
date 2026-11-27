@@ -6,11 +6,14 @@ mod files;
 mod history;
 mod inspector;
 mod selection;
+mod view3d;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1200.0, 800.0]),
+        // The 3D view needs one.
+        depth_buffer: 24,
         ..Default::default()
     };
     eframe::run_native(
@@ -37,7 +40,10 @@ fn main() {
         eframe::WebRunner::new()
             .start(
                 canvas,
-                eframe::WebOptions::default(),
+                eframe::WebOptions {
+                    depth_buffer: 24,
+                    ..Default::default()
+                },
                 Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
             )
             .await

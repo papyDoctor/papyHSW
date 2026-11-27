@@ -5,6 +5,7 @@ use crate::files::Files;
 use crate::history::History;
 use crate::inspector::Inspector;
 use crate::selection::{self, Selection};
+use crate::view3d::View3d;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use hsw_core::Point;
 use hsw_core::layout::Layout;
@@ -27,7 +28,18 @@ const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)
 const REDO: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
 
+/// What the middle of the window shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The drawing, to edit.
+    Plan,
+    /// The plates as solids, to look at.
+    Solid,
+}
+
 pub struct App {
+    mode: Mode,
+    view3d: View3d,
     wall: Wall,
     history: History<Wall>,
     selection: Option<Selection>,
@@ -68,6 +80,8 @@ impl App {
             .unwrap_or_else(blank_wall);
         let layout = Layout::of(&wall);
         Self {
+            mode: Mode::Plan,
+            view3d: View3d::new(cc.gl.as_deref()),
             history: History::new(&wall),
             plates: plates::split(&wall, &layout),
             layout,
@@ -210,7 +224,11 @@ impl App {
             }
             if ui.button("Cadrer").clicked() {
                 self.canvas.frame_wall = true;
+                self.view3d.face_wall();
             }
+            ui.separator();
+            ui.selectable_value(&mut self.mode, Mode::Plan, "2D");
+            ui.selectable_value(&mut self.mode, Mode::Solid, "3D");
             ui.checkbox(&mut self.show_honeycomb, "Nid d'abeille");
             ui.add_enabled_ui(self.show_honeycomb, |ui| {
                 ui.checkbox(&mut self.show_plates, "Plaques");
@@ -277,16 +295,26 @@ impl eframe::App for App {
             });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                let faulty: Vec<RingId> = problems.iter().flat_map(rings_of).collect();
-                let scene = Scene {
-                    snap: self.snap,
-                    faulty: &faulty,
-                    honeycomb: honeycomb.filter(|_| self.show_honeycomb),
-                    plates: plates.filter(|_| self.show_plates),
-                };
-                self.canvas
-                    .show(ui, &mut self.wall, &mut self.selection, &scene);
+            .show(ui, |ui| match (self.mode, plates) {
+                (Mode::Solid, Some(plates)) => {
+                    self.view3d.show(ui, &self.wall, &self.layout, plates);
+                }
+                (Mode::Solid, None) => {
+                    ui.centered_and_justified(|ui| {
+                        ui.label("Rien à montrer en 3D tant que le mur n'a pas de plaques.");
+                    });
+                }
+                (Mode::Plan, _) => {
+                    let faulty: Vec<RingId> = problems.iter().flat_map(rings_of).collect();
+                    let scene = Scene {
+                        snap: self.snap,
+                        faulty: &faulty,
+                        honeycomb: honeycomb.filter(|_| self.show_honeycomb),
+                        plates: plates.filter(|_| self.show_plates),
+                    };
+                    self.canvas
+                        .show(ui, &mut self.wall, &mut self.selection, &scene);
+                }
             });
         if self.wall != self.laid_out {
             // What was drawn is already out of date.
@@ -296,6 +324,12 @@ impl eframe::App for App {
         let at_rest = !ctx.input(|i| i.pointer.any_down()) && !ctx.text_edit_focused();
         if at_rest {
             self.history.settle(&self.wall);
+        }
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(gl) = gl {
+            self.view3d.destroy(gl);
         }
     }
 

@@ -45,4 +45,4 @@ that listing's licence before publishing this repository with them in it.
    **Done.**
 3. Splitting into plates that fit a printer bed. **Done.**
 4. Watertight meshes, STL and 3MF export. **Done.**
-5. 3D view, display only.
+5. 3D view, display only. **Done.**
