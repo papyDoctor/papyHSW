@@ -1,5 +1,7 @@
-# honeycomb-wall
+# papyHSW
 
+[![Publish to GitHub Pages](https://github.com/papyDoctor/papyHSW/actions/workflows/pages.yml/badge.svg)](https://github.com/papyDoctor/papyHSW/actions/workflows/pages.yml)
+[![Open the planner](https://img.shields.io/badge/open-the_planner-2ea44f.svg)](https://papydoctor.github.io/papyHSW/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-2024_edition-orange.svg?logo=rust)](https://www.rust-lang.org)
 [![WebAssembly](https://img.shields.io/badge/runs_in-WebAssembly-654ff0.svg?logo=webassembly&logoColor=white)](https://webassembly.org)
@@ -10,6 +12,8 @@ A planner for a
 of any shape: an attic wall under a sloping roof, a wall round a window.
 Draw the wall, and get printable plates that follow its outline and accept
 the standard inserts, hooks and shelves.
+
+**[Open the planner in your browser](https://papydoctor.github.io/papyHSW/)**: nothing to install.
 
 Rust, for the desktop and, as WebAssembly, for the browser. No Node toolchain.
 
