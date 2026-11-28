@@ -19,9 +19,10 @@ Rust, for the desktop and, as WebAssembly, for the browser. No Node toolchain.
 
 ## What it does
 
-1. **Draw the wall** in 2D: a polygon with polygonal holes. Drag points and
-   edges, or type lengths and angles. Trace over a photograph, or import the
-   outline from an SVG or DXF drawing.
+1. **Draw the wall** in 2D: an outline of straight edges and arcs of a
+   circle, with holes of the same kind or simply round. Drag points and
+   edges, bend an edge into an arc, or type lengths, angles and radii. Trace
+   over a photograph, or import the outline from an SVG or DXF drawing.
 2. **Lay the honeycomb** over it. Cells wholly on the wall are standard
    cells; cells the wall cuts are shown apart. Slide the honeycomb under the
    outline to choose what gets cut.
@@ -57,8 +58,9 @@ half the width of the struts on its edge.
 
 ### What it does not do
 
-- Arcs: an imported outline must be made of straight segments and Bézier
-  curves. Arcs in an SVG path are refused; arcs in a DXF are ignored.
+- Curves other than arcs of a circle: ellipses and Bézier curves in an
+  imported SVG become runs of short straight edges, and the splines and
+  ellipses of a DXF are not read.
 - The photograph is not saved with the wall, and its perspective is not
   corrected.
 - Mounting hardware and inserts are not part of it: use the original ones.
@@ -69,7 +71,9 @@ half the width of the struts on its edge.
 |---|---|
 | Move a point, an edge or a hole | Drag it |
 | Add a point | Double-click an edge |
-| Set a length or an angle | Click an edge and type in the side panel |
+| Bend an edge into an arc | Drag the diamond in its middle |
+| Set a length, an angle, a bulge or a radius | Click an edge and type in the side panel |
+| Set the diameter of a round hole | Click inside it and type in the side panel |
 | Remove a point or a hole | Select it and press Delete |
 | Nudge the selection | Arrow keys |
 | Slide the honeycomb | Shift + drag, or the two offsets in the side panel |
@@ -111,8 +115,9 @@ trunk build --release --config hsw-app --public-url ./
 ## Layout
 
 - `hsw-core` — geometry with no UI: the standard's dimensions (`dims`), the
-  cell lattice (`hex`), polygons (`polygon`), the wall document and its JSON
-  file (`wall`), the cells a wall has and which of them it cuts (`layout`),
+  cell lattice (`hex`), polygons (`polygon`), outlines with arcs and their
+  tracing into polygons (`ring`), the wall document and its JSON file
+  (`wall`), the cells a wall has and which of them it cuts (`layout`),
   their split into plates that fit a printer (`plates`), each plate as a
   watertight solid (`solid`, `mesh`), the Voronoi decoration (`voronoi`),
   what the two have in common once worked out (`plan`), STL and 3MF files

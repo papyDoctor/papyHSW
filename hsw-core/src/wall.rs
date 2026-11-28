@@ -1,19 +1,20 @@
 //! The wall being planned: an outline and the openings in it.
 
 use crate::Point;
-use crate::polygon;
+use crate::polygon::{self, Bounds};
+use crate::ring::{self, Corner};
 use serde::{Deserialize, Serialize};
 
-/// A wall of any polygonal shape, with polygonal holes for whatever the plates
-/// must go round: a window, a beam, a socket.
+/// A wall of any shape with straight or arced sides, with holes for whatever
+/// the plates must go round: a window, a beam, a socket, a pipe.
 ///
 /// Rings may run in either direction. A wall can be held in a state that makes
 /// no sense (see [`Wall::problems`]), because an editor passes through such
 /// states while a point is being dragged.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Wall {
-    pub outline: Vec<Point>,
-    pub holes: Vec<Vec<Point>>,
+    pub outline: Vec<Corner>,
+    pub holes: Vec<Vec<Corner>>,
     /// Where on the wall the centre of cell (0, 0) sits. Sliding it slides
     /// the whole honeycomb under the outline, which changes which cells the
     /// edges cut.
@@ -111,7 +112,8 @@ pub enum LoadError {
     NotAWall,
     /// Written by a later version of this program.
     NewerVersion(u32),
-    /// A ring has fewer than three points, or a coordinate is not finite.
+    /// A ring has too few points to enclose anything, or a number in it is
+    /// not finite.
     BadRing,
     /// The printer bed has no size.
     BadBed,
@@ -137,10 +139,14 @@ struct FileOut<'a> {
 }
 
 impl Wall {
-    /// A wall with the honeycomb's cell (0, 0) centred on the origin.
-    pub fn new(outline: Vec<Point>, holes: Vec<Vec<Point>>) -> Wall {
+    /// A wall with the honeycomb's cell (0, 0) centred on the origin. The
+    /// outline is given by its corners, or by plain points for straight sides.
+    pub fn new<C: Into<Corner>>(
+        outline: impl IntoIterator<Item = C>,
+        holes: Vec<Vec<Corner>>,
+    ) -> Wall {
         Wall {
-            outline,
+            outline: outline.into_iter().map(Into::into).collect(),
             holes,
             lattice_origin: Point::default(),
             bed: Bed::default(),
@@ -155,7 +161,7 @@ impl Wall {
     }
 
     /// Panics if `id` names a hole the wall does not have.
-    pub fn ring(&self, id: RingId) -> &[Point] {
+    pub fn ring(&self, id: RingId) -> &[Corner] {
         match id {
             RingId::Outline => &self.outline,
             RingId::Hole(index) => &self.holes[index],
@@ -163,7 +169,7 @@ impl Wall {
     }
 
     /// Panics if `id` names a hole the wall does not have.
-    pub fn ring_mut(&mut self, id: RingId) -> &mut Vec<Point> {
+    pub fn ring_mut(&mut self, id: RingId) -> &mut Vec<Corner> {
         match id {
             RingId::Outline => &mut self.outline,
             RingId::Hole(index) => &mut self.holes[index],
@@ -171,45 +177,53 @@ impl Wall {
     }
 
     /// The outline, then each hole.
-    pub fn rings(&self) -> impl Iterator<Item = (RingId, &[Point])> {
+    pub fn rings(&self) -> impl Iterator<Item = (RingId, &[Corner])> {
         let holes = self.holes.iter().enumerate();
         std::iter::once((RingId::Outline, self.outline.as_slice()))
             .chain(holes.map(|(index, hole)| (RingId::Hole(index), hole.as_slice())))
     }
 
+    /// Every ring as a polygon, its arcs in short straight steps: the
+    /// outline, then each hole. This is the wall everything is built on.
+    pub fn traced(&self) -> Vec<Vec<Point>> {
+        self.rings().map(|(_, ring)| ring::trace(ring)).collect()
+    }
+
+    /// The box round the outline, bulges included.
+    pub fn bounds(&self) -> Option<Bounds> {
+        Bounds::of(ring::trace(&self.outline))
+    }
+
     /// The area to cover: the outline less its holes. Meaningful only for a
     /// wall without problems.
     pub fn area(&self) -> f64 {
-        let holes: f64 = self
-            .holes
-            .iter()
-            .map(|h| polygon::signed_area(h).abs())
-            .sum();
-        polygon::signed_area(&self.outline).abs() - holes
+        let traced = self.traced();
+        let area = |ring: &Vec<Point>| polygon::signed_area(ring).abs();
+        area(&traced[0]) - traced[1..].iter().map(area).sum::<f64>()
     }
 
     /// Everything that stops this wall from being a region of the plane.
     /// Empty for a wall that can be planned.
     pub fn problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
-        for (id, ring) in self.rings() {
-            if polygon::edges(ring).any(|(a, b)| a == b) {
+        let traced = self.traced();
+        for ((id, ring), traced) in self.rings().zip(&traced) {
+            if ring.len() > 1 && ring::sides(ring).any(|side| side.a == side.b) {
                 problems.push(Problem::RepeatedPoint(id));
-            } else if polygon::touches_itself(ring) {
+            } else if traced.len() < 3 || polygon::touches_itself(traced) {
                 problems.push(Problem::SelfTouching(id));
             }
         }
-        for (index, hole) in self.holes.iter().enumerate() {
+        let (outline, holes) = traced.split_first().expect("a wall has an outline");
+        for (index, hole) in holes.iter().enumerate() {
             // With no edge touching, the hole is wholly inside or wholly
             // outside, and one point tells which.
-            if polygon::rings_touch(hole, &self.outline)
-                || !polygon::contains(&self.outline, hole[0])
-            {
+            if polygon::rings_touch(hole, outline) || !polygon::contains(outline, hole[0]) {
                 problems.push(Problem::HoleNotInside(index));
             }
         }
-        for (first, a) in self.holes.iter().enumerate() {
-            for (second, b) in self.holes.iter().enumerate().skip(first + 1) {
+        for (first, a) in holes.iter().enumerate() {
+            for (second, b) in holes.iter().enumerate().skip(first + 1) {
                 if polygon::rings_touch(a, b)
                     || polygon::contains(a, b[0])
                     || polygon::contains(b, a[0])
@@ -240,7 +254,12 @@ impl Wall {
             return Err(LoadError::NewerVersion(header.version));
         }
         let wall: Wall = serde_json::from_str(json).map_err(unreadable)?;
-        let sound = |ring: &[Point]| ring.len() >= 3 && ring.iter().all(|p| finite(*p));
+        // Two corners make a shape only if an arc joins them.
+        let sound = |ring: &[Corner]| {
+            let encloses =
+                ring.len() >= 3 || (ring.len() == 2 && ring.iter().any(|c| c.bend != 0.0));
+            encloses && ring.iter().all(|c| finite(c.at) && c.bend.is_finite())
+        };
         let bed = wall.bed;
         let sized = |side: f64| side.is_finite() && side > 0.0;
         if !(sized(bed.width) && sized(bed.depth)) {
@@ -263,13 +282,13 @@ fn finite(p: Point) -> bool {
 }
 
 /// A counter-clockwise rectangle from its bottom-left corner.
-pub fn rectangle(corner: Point, width: f64, height: f64) -> Vec<Point> {
-    vec![
+pub fn rectangle(corner: Point, width: f64, height: f64) -> Vec<Corner> {
+    ring::straight([
         corner,
         Point::new(corner.x + width, corner.y),
         Point::new(corner.x + width, corner.y + height),
         Point::new(corner.x, corner.y + height),
-    ]
+    ])
 }
 
 #[cfg(test)]
@@ -323,7 +342,7 @@ mod tests {
         let ids: Vec<RingId> = wall.rings().map(|(id, _)| id).collect();
         assert_eq!(ids, [RingId::Outline, RingId::Hole(0)]);
         assert_eq!(wall.ring(RingId::Hole(0))[0], p(1700.0, 800.0));
-        wall.ring_mut(RingId::Outline)[0] = p(-5.0, 0.0);
+        wall.ring_mut(RingId::Outline)[0] = p(-5.0, 0.0).into();
         assert_eq!(wall.outline[0], p(-5.0, 0.0));
     }
 
@@ -388,6 +407,68 @@ mod tests {
             [Problem::HolesTouch(0, 1)],
             "nested"
         );
+    }
+
+    #[test]
+    fn an_arc_counts_in_the_area_and_in_the_problems() {
+        // Counter-clockwise, so a positive bend bulges out of the wall.
+        let mut wall = Wall::rectangle(2000.0, 1000.0);
+        wall.outline[2].bend = 1000.0;
+        // The top is now a half circle of radius 1000, traced a little inside.
+        let cap = std::f64::consts::PI * 1000.0 * 1000.0 / 2.0;
+        let short = 2_000_000.0 + cap - wall.area();
+        assert!((0.0..200.0).contains(&short), "{short}");
+        let size = wall.bounds().unwrap();
+        assert!((size.max.y - 2000.0).abs() < 0.1 && size.min == p(0.0, 0.0));
+        assert_eq!(wall.problems(), []);
+        // Bowed inward as far as the floor, the top crosses it.
+        wall.outline[2].bend = -1001.0;
+        assert_eq!(wall.problems(), [Problem::SelfTouching(RingId::Outline)]);
+        // A hole the straight sides would clear, which the bow reaches.
+        let mut wall = Wall::rectangle(2000.0, 1000.0);
+        wall.holes.push(rectangle(p(900.0, 700.0), 200.0, 200.0));
+        assert_eq!(wall.problems(), []);
+        wall.outline[2].bend = -150.0;
+        assert_eq!(wall.problems(), [Problem::HoleNotInside(0)]);
+    }
+
+    #[test]
+    fn a_round_hole_is_a_hole_like_any_other() {
+        let mut wall = Wall::rectangle(2000.0, 1000.0);
+        wall.holes.push(ring::circle(p(500.0, 500.0), 400.0));
+        assert_eq!(wall.problems(), []);
+        let hole = std::f64::consts::PI * 200.0 * 200.0;
+        assert!((wall.area() - (2_000_000.0 - hole)).abs() < 0.001 * hole);
+        wall.holes.push(ring::circle(p(850.0, 500.0), 400.0));
+        assert_eq!(wall.problems(), [Problem::HolesTouch(0, 1)]);
+        wall.holes[1] = ring::circle(p(100.0, 500.0), 400.0);
+        assert_eq!(
+            wall.problems(),
+            [Problem::HoleNotInside(1), Problem::HolesTouch(0, 1)]
+        );
+        // Two corners with nothing but straight lines between them.
+        wall.holes = vec![ring::straight([p(500.0, 500.0), p(700.0, 500.0)])];
+        assert_eq!(wall.problems(), [Problem::SelfTouching(RingId::Hole(0))]);
+    }
+
+    #[test]
+    fn arcs_are_saved_with_the_wall() {
+        let mut wall = attic();
+        wall.outline[3].bend = -35.5;
+        wall.holes[0] = ring::circle(p(2000.0, 1100.0), 600.0);
+        let json = wall.to_json();
+        assert_eq!(Wall::from_json(&json), Ok(wall));
+        let load = |outline: &str, holes: &str| {
+            Wall::from_json(&format!(
+                r#"{{"format":"honeycomb-wall","version":1,"outline":{outline},"holes":{holes}}}"#
+            ))
+        };
+        let triangle = "[[0,0],[9,0,-1.5],[0,9]]";
+        let wall = load(triangle, "[[[2,2,1],[4,2,1]]]").unwrap();
+        assert_eq!(wall.outline[1].bend, -1.5);
+        assert_eq!(ring::as_circle(&wall.holes[0]), Some((p(3.0, 2.0), 2.0)));
+        assert_eq!(load(triangle, "[[[2,2],[4,2]]]"), Err(LoadError::BadRing));
+        assert_eq!(load("[[0,0,3]]", "[]"), Err(LoadError::BadRing));
     }
 
     #[test]

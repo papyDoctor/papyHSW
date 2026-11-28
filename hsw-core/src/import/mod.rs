@@ -1,13 +1,15 @@
 //! A wall's outline from a drawing made elsewhere: SVG or DXF.
 //!
-//! Either way the drawing is reduced to closed rings of straight edges. The
-//! largest ring becomes the outline and the rings inside it its holes.
+//! Either way the drawing is reduced to closed rings of straight sides and
+//! arcs of a circle. The largest ring becomes the outline and the rings
+//! inside it its holes.
 
 mod dxf;
 mod svg;
 
 use crate::Point;
 use crate::polygon::{self, Bounds};
+use crate::ring::{self, Corner};
 use crate::wall::Wall;
 
 /// Why a drawing could not be made into a wall.
@@ -32,31 +34,42 @@ pub fn from_dxf(text: &str) -> Result<Wall, ImportError> {
     wall_from(dxf::rings(text)?)
 }
 
-/// Rings of at least three distinct points and some area, without the
-/// repeated closing point drawings often carry.
-fn tidy(ring: Vec<Point>) -> Option<Vec<Point>> {
+/// A ring of distinct corners that encloses some area, without the repeated
+/// closing point drawings often carry, and the polygon it traces.
+fn tidy(ring: Vec<Corner>) -> Option<(Vec<Corner>, Vec<Point>)> {
     let mut ring = ring;
-    ring.dedup_by(|a, b| a.distance(*b) < 1e-6);
-    while ring.len() > 1 && ring[0].distance(ring[ring.len() - 1]) < 1e-6 {
+    ring.dedup_by(|later, earlier| {
+        let same = later.at.distance(earlier.at) < 1e-6;
+        if same {
+            // The side that goes on from here is the later corner's.
+            earlier.bend = later.bend;
+        }
+        same
+    });
+    while ring.len() > 1 && ring[0].at.distance(ring[ring.len() - 1].at) < 1e-6 {
         ring.pop();
     }
-    (ring.len() >= 3 && polygon::signed_area(&ring).abs() > 1e-6).then_some(ring)
+    let traced = ring::trace(&ring);
+    (traced.len() >= 3 && polygon::signed_area(&traced).abs() > 1e-6).then_some((ring, traced))
 }
 
-fn wall_from(rings: Vec<Vec<Point>>) -> Result<Wall, ImportError> {
-    let mut rings: Vec<Vec<Point>> = rings.into_iter().filter_map(tidy).collect();
-    let area = |ring: &Vec<Point>| polygon::signed_area(ring).abs();
+fn wall_from(rings: Vec<Vec<Corner>>) -> Result<Wall, ImportError> {
+    let mut rings: Vec<(Vec<Corner>, Vec<Point>)> = rings.into_iter().filter_map(tidy).collect();
+    let area = |ring: &(Vec<Corner>, Vec<Point>)| polygon::signed_area(&ring.1).abs();
     rings.sort_by(|a, b| area(b).total_cmp(&area(a)));
     let mut rings = rings.into_iter();
-    let outline = rings.next().ok_or(ImportError::NoShape)?;
-    let holes: Vec<Vec<Point>> = rings
-        .filter(|ring| polygon::contains(&outline, ring[0]))
+    let (outline, traced) = rings.next().ok_or(ImportError::NoShape)?;
+    let holes: Vec<Vec<Corner>> = rings
+        .filter(|(_, hole)| polygon::contains(&traced, hole[0]))
+        .map(|(hole, _)| hole)
         .collect();
     // Wherever the drawing was on its sheet, the wall starts at the origin.
-    let corner = Bounds::of(outline.iter().copied())
-        .expect("an outline has points")
-        .min;
-    let moved = |ring: Vec<Point>| ring.into_iter().map(|p| p - corner).collect();
+    let corner = Bounds::of(traced).expect("an outline has points").min;
+    let to_origin = Point::new(-corner.x, -corner.y);
+    let moved = |mut ring: Vec<Corner>| {
+        ring::shift(&mut ring, to_origin);
+        ring
+    };
     Ok(Wall::new(
         moved(outline),
         holes.into_iter().map(moved).collect(),
@@ -74,18 +87,18 @@ mod tests {
     #[test]
     fn the_largest_ring_is_the_outline_and_those_inside_are_holes() {
         let square = |x: f64, y: f64, size: f64| {
-            vec![
+            ring::straight([
                 p(x, y),
                 p(x + size, y),
                 p(x + size, y + size),
                 p(x, y + size),
-            ]
+            ])
         };
         let wall = wall_from(vec![
             square(120.0, 130.0, 10.0),
             square(100.0, 100.0, 500.0),
             square(900.0, 100.0, 50.0),
-            vec![p(0.0, 0.0), p(1.0, 1.0)],
+            ring::straight([p(0.0, 0.0), p(1.0, 1.0)]),
         ])
         .unwrap();
         assert_eq!(wall.outline, square(0.0, 0.0, 500.0));
@@ -95,22 +108,33 @@ mod tests {
 
     #[test]
     fn a_repeated_closing_point_is_dropped() {
-        let ring = vec![
+        let ring = ring::straight([
             p(0.0, 0.0),
             p(4.0, 0.0),
             p(4.0, 0.0),
             p(0.0, 3.0),
             p(0.0, 0.0),
-        ];
+        ]);
+        let tidied = tidy(ring).map(|(ring, _)| ring);
         assert_eq!(
-            tidy(ring),
-            Some(vec![p(0.0, 0.0), p(4.0, 0.0), p(0.0, 3.0)])
+            tidied,
+            Some(ring::straight([p(0.0, 0.0), p(4.0, 0.0), p(0.0, 3.0)]))
         );
-        assert_eq!(
-            tidy(vec![p(0.0, 0.0), p(4.0, 0.0), p(8.0, 0.0)]),
-            None,
-            "no area"
-        );
+        let flat = ring::straight([p(0.0, 0.0), p(4.0, 0.0), p(8.0, 0.0)]);
+        assert!(tidy(flat).is_none(), "no area");
         assert_eq!(wall_from(vec![]), Err(ImportError::NoShape));
+    }
+
+    #[test]
+    fn two_corners_are_a_shape_if_an_arc_joins_them() {
+        let (ring, traced) = tidy(ring::circle(p(0.0, 0.0), 10.0)).unwrap();
+        assert_eq!(ring.len(), 2);
+        assert!(traced.len() > 8);
+        assert!(tidy(ring::straight([p(0.0, 0.0), p(4.0, 0.0)])).is_none());
+        // Of two corners in one place, the side going on is the later one's.
+        let mut doubled = ring::straight([p(0.0, 0.0), p(4.0, 0.0), p(4.0, 0.0), p(0.0, 3.0)]);
+        doubled[2].bend = 1.0;
+        let (ring, _) = tidy(doubled).unwrap();
+        assert_eq!((ring.len(), ring[1].bend), (3, 1.0));
     }
 }

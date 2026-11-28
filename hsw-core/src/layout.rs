@@ -41,8 +41,9 @@ impl Layout {
         let origin = wall.lattice_origin;
         // Work where the lattice is at rest: move the wall, not the cells.
         let rings: Vec<Vec<Point>> = wall
-            .rings()
-            .map(|(_, ring)| ring.iter().map(|&p| p - origin).collect())
+            .traced()
+            .iter()
+            .map(|ring| ring.iter().map(|&p| p - origin).collect())
             .collect();
         let mut cells = Vec::new();
         let Some(bounds) = Bounds::of(rings[0].iter().copied()) else {
@@ -135,8 +136,9 @@ mod tests {
     fn whole_cells_are_inside_and_cut_cells_straddle() {
         let wall = attic();
         let layout = Layout::of(&wall);
+        let traced = wall.traced();
         let on_wall =
-            |q: Point| polygon::contains(&wall.outline, q) && !polygon::contains(&wall.holes[0], q);
+            |q: Point| polygon::contains(&traced[0], q) && !polygon::contains(&traced[1], q);
         assert!(layout.count(Kind::Whole) > 500);
         assert!(layout.count(Kind::Cut) > 100);
         for placed in &layout.cells {
@@ -203,12 +205,10 @@ mod tests {
     fn sliding_wall_and_lattice_together_changes_nothing() {
         let wall = attic();
         let by = p(123.4, -56.7);
-        let moved = Wall {
-            outline: wall.outline.iter().map(|&q| q + by).collect(),
-            holes: vec![wall.holes[0].iter().map(|&q| q + by).collect()],
-            lattice_origin: wall.lattice_origin + by,
-            ..wall.clone()
-        };
+        let mut moved = wall.clone();
+        crate::ring::shift(&mut moved.outline, by);
+        crate::ring::shift(&mut moved.holes[0], by);
+        moved.lattice_origin = wall.lattice_origin + by;
         let (here, there) = (Layout::of(&wall), Layout::of(&moved));
         assert_eq!(here.cells.len(), there.cells.len());
         for (a, b) in here.cells.iter().zip(&there.cells) {

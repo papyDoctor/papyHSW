@@ -9,6 +9,7 @@ use hsw_core::hex;
 use hsw_core::layout::Kind;
 use hsw_core::plan::Plan;
 use hsw_core::polygon::{self, Bounds};
+use hsw_core::ring::{self, Corner, Side};
 use hsw_core::wall::{Fill, Problem, RingId, Wall};
 
 /// What is known about the wall, to show beside it.
@@ -92,16 +93,29 @@ impl Inspector {
         let points = wall.ring_mut(ring);
         let (a, b) = (i, (i + 1) % points.len());
         let (fixed, moving) = if self.b_is_fixed { (b, a) } else { (a, b) };
-        let mut span = points[fixed].distance(points[moving]);
-        let mut angle = polygon::direction(points[fixed], points[moving]);
-        let mut edited = false;
+        let mut span = points[fixed].at.distance(points[moving].at);
+        let mut angle = polygon::direction(points[fixed].at, points[moving].at);
+        // Shown so that a positive bulge grows the shape the ring encloses,
+        // whichever way round the ring runs.
+        let outward = if polygon::signed_area(&ring::trace(points)) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let side = ring::side(points, i);
+        let mut bulge = side.bend * outward;
+        let mut radius = side.radius().unwrap_or(0.0);
+        let (mut moved, mut bulged, mut rounded) = (false, false, false);
         Grid::new("edge").num_columns(2).show(ui, |ui| {
             ui.label("Length");
-            edited |= ui.add(length(&mut span).range(0.1..=f64::MAX)).changed();
+            moved |= ui
+                .add(length(&mut span).range(0.1..=f64::MAX))
+                .on_hover_text("From A straight to B.")
+                .changed();
             ui.end_row();
             ui.label("Angle");
             let degrees = DragValue::new(&mut angle).speed(0.5).max_decimals(2);
-            edited |= ui
+            moved |= ui
                 .add(degrees.suffix("°"))
                 .on_hover_text("From the horizontal: 0° points right, 90° points up.")
                 .changed();
@@ -112,17 +126,59 @@ impl Inspector {
                 ui.selectable_value(&mut self.b_is_fixed, true, "B");
             });
             ui.end_row();
+            ui.label("Bulge");
+            bulged = ui
+                .add(length(&mut bulge))
+                .on_hover_text(
+                    "How far the middle of the edge stands off the straight line from A to B. \
+                     Positive bulges outward, negative inward, 0 is straight.",
+                )
+                .changed();
+            ui.end_row();
+            ui.label("Radius");
+            let straight_or_length = |value: f64, _| {
+                if value == 0.0 {
+                    "straight".to_owned()
+                } else {
+                    format!("{} mm", millimetres(value))
+                }
+            };
+            rounded = ui
+                .add(
+                    DragValue::new(&mut radius)
+                        .speed(1.0)
+                        .range(0.0..=f64::MAX)
+                        .custom_formatter(straight_or_length),
+                )
+                .on_hover_text(
+                    "The radius of the arc. No less than half the length, which gives a half \
+                     circle; 0 is straight.",
+                )
+                .changed();
+            ui.end_row();
         });
-        if edited {
-            points[moving] = polygon::polar(points[fixed], span, angle);
+        if moved {
+            let to = polygon::polar(points[fixed].at, span, angle);
+            ring::move_corner(points, moving, to);
+        }
+        if bulged {
+            points[i].bend = bulge * outward;
+        }
+        if rounded {
+            points[i].bend = if radius > 0.0 {
+                // A straight edge is given an outward bulge.
+                let from = Side {
+                    bend: if side.bend == 0.0 { outward } else { side.bend },
+                    ..side
+                };
+                from.bend_for_radius(radius)
+            } else {
+                0.0
+            };
         }
         ui.add_space(8.0);
-        ui.button("Add a point in the middle").clicked().then(|| {
-            let (start, end) = (points[a], points[b]);
-            let middle = Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0);
-            points.insert(a + 1, middle);
-            Selection::Vertex(ring, a + 1)
-        })
+        let split = ui.button("Add a point in the middle").clicked();
+        split.then(|| Selection::Vertex(ring, selection::split_at(points, a, 0.5)))
     }
 }
 
@@ -130,7 +186,7 @@ fn whole_wall(ui: &mut Ui, wall: &Wall) {
     ui.heading("Wall");
     ui.add_space(8.0);
     Grid::new("wall").num_columns(2).show(ui, |ui| {
-        if let Some(bounds) = Bounds::of(wall.outline.iter().copied()) {
+        if let Some(bounds) = wall.bounds() {
             ui.label("Width");
             ui.label(format!("{} mm", millimetres(bounds.width())));
             ui.end_row();
@@ -144,7 +200,7 @@ fn whole_wall(ui: &mut Ui, wall: &Wall) {
         ui.label("Perimeter");
         ui.label(format!(
             "{} mm",
-            millimetres(polygon::perimeter(&wall.outline))
+            millimetres(ring::perimeter(&wall.outline))
         ));
         ui.end_row();
         ui.label("Points");
@@ -326,6 +382,7 @@ fn hints(ui: &mut Ui) {
     ui.add_space(12.0);
     for hint in [
         "Drag a point, an edge or a hole to move it.",
+        "Drag the diamond in the middle of an edge to bend it into an arc.",
         "Double-click an edge to add a point to it.",
         "Click a point or an edge to type its dimensions.",
         "Arrows nudge the selection. Delete removes it.",
@@ -341,24 +398,36 @@ fn vertex(ui: &mut Ui, wall: &mut Wall, ring: RingId, i: usize) {
     ui.weak(ring_name(ring));
     ui.add_space(8.0);
     let points = wall.ring_mut(ring);
+    let mut at = points[i].at;
+    let before = (i + points.len() - 1) % points.len();
+    let between_straight_edges = points[i].bend == 0.0 && points[before].bend == 0.0;
     Grid::new("vertex").num_columns(2).show(ui, |ui| {
         ui.label("X");
-        ui.add(length(&mut points[i].x));
+        ui.add(length(&mut at.x));
         ui.end_row();
         ui.label("Y");
-        ui.add(length(&mut points[i].y));
+        ui.add(length(&mut at.y));
         ui.end_row();
-        ui.label("Interior angle");
-        ui.label(format!("{:.1}°", polygon::interior_angle(points, i)));
-        ui.end_row();
+        if between_straight_edges {
+            let corners: Vec<Point> = points.iter().map(|corner| corner.at).collect();
+            ui.label("Interior angle");
+            ui.label(format!("{:.1}°", polygon::interior_angle(&corners, i)));
+            ui.end_row();
+        }
     });
+    if at != points[i].at {
+        ring::move_corner(points, i, at);
+    }
 }
 
 fn hole(ui: &mut Ui, wall: &mut Wall, index: usize) {
     ui.heading(ring_name(RingId::Hole(index)));
     ui.add_space(8.0);
     let points = &mut wall.holes[index];
-    let Some(bounds) = Bounds::of(points.iter().copied()) else {
+    if let Some((centre, diameter)) = ring::as_circle(points) {
+        return round_hole(ui, points, centre, diameter);
+    }
+    let Some(bounds) = Bounds::of(ring::trace(points)) else {
         return;
     };
     let mut corner = bounds.min;
@@ -378,11 +447,35 @@ fn hole(ui: &mut Ui, wall: &mut Wall, index: usize) {
         ui.label(format!("{} mm", millimetres(bounds.height())));
         ui.end_row();
     });
-    let by = corner - bounds.min;
-    if by != Point::new(0.0, 0.0) {
-        for p in points {
-            *p = *p + by;
+    ring::shift(points, corner - bounds.min);
+}
+
+/// A hole that is a circle, by its centre and its diameter.
+fn round_hole(ui: &mut Ui, points: &mut Vec<Corner>, centre: Point, diameter: f64) {
+    let (mut new_centre, mut new_diameter) = (centre, diameter);
+    Grid::new("round hole").num_columns(2).show(ui, |ui| {
+        ui.label("Centre X");
+        ui.add(length(&mut new_centre.x));
+        ui.end_row();
+        ui.label("Centre Y");
+        ui.add(length(&mut new_centre.y));
+        ui.end_row();
+        ui.label("Diameter");
+        ui.add(length(&mut new_diameter).range(1.0..=f64::MAX));
+        ui.end_row();
+    });
+    if new_diameter != diameter {
+        // Clockwise or not, it stays the way round it was.
+        let clockwise = points[0].bend < 0.0;
+        *points = ring::circle(new_centre, new_diameter);
+        if clockwise {
+            for corner in points.iter_mut() {
+                corner.bend = -corner.bend;
+            }
+            points.reverse();
         }
+    } else {
+        ring::shift(points, new_centre - centre);
     }
 }
 

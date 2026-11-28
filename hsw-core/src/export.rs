@@ -91,7 +91,7 @@ pub fn three_mf(part: &Part) -> Vec<u8> {
 ///
 /// Drawn in millimetres and sized to an A4 sheet laid sideways.
 pub fn assembly_plan(wall: &Wall, pieces: &[Piece]) -> String {
-    let bounds = Bounds::of(wall.outline.iter().copied()).unwrap_or(Bounds {
+    let bounds = wall.bounds().unwrap_or(Bounds {
         min: Point::default(),
         max: Point::default(),
     });
@@ -144,7 +144,7 @@ pub fn assembly_plan(wall: &Wall, pieces: &[Piece]) -> String {
             index + 1
         );
     }
-    let rings: Vec<Vec<Point>> = wall.rings().map(|(_, ring)| ring.to_vec()).collect();
+    let rings = wall.traced();
     let _ = writeln!(
         svg,
         r##"<path d="{}" fill="none" stroke="#000" stroke-width="{:.2}"/>"##,

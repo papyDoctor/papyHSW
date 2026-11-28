@@ -189,6 +189,76 @@ mod tests {
         }
     }
 
+    /// A wall with a bowed top, a side bowed inward, and a round hole.
+    fn curved(fill: Fill) -> Wall {
+        let mut wall = Wall::rectangle(900.0, 600.0);
+        // Counter-clockwise: a positive bend bulges out of the wall.
+        wall.outline[2].bend = 120.0;
+        wall.outline[1].bend = -60.0;
+        wall.holes
+            .push(crate::ring::circle(Point::new(350.0, 300.0), 130.0));
+        wall.holes
+            .push(crate::ring::circle(Point::new(650.0, 200.0), 12.0));
+        wall.fill = fill;
+        wall
+    }
+
+    #[test]
+    fn arcs_and_round_holes_give_closed_solids_that_follow_them() {
+        for fill in [Fill::Honeycomb, Fill::Voronoi] {
+            let wall = curved(fill);
+            assert_eq!(wall.problems(), [], "{fill:?}");
+            let traced = wall.traced();
+            let plan = Plan::of(&wall);
+            let (pieces, solids) = (plan.pieces(&wall), plan.solids(&wall));
+            assert!(solids.len() > 5, "{fill:?}");
+            let top = solids
+                .iter()
+                .filter_map(|(solid, _)| solid.bounds())
+                .map(|(_, high)| high[1])
+                .fold(0.0, f64::max);
+            assert!(
+                (top - 720.0).abs() < 1.0,
+                "{fill:?}: the bow is covered, {top}"
+            );
+            for (solid, _) in &solids {
+                assert!(solid.is_closed(), "{fill:?}");
+                assert!(solid.volume() > 0.0, "{fill:?}");
+            }
+            // Nothing is built off the wall or in a hole.
+            for piece in &pieces {
+                for &corner in piece.outline.iter().flatten() {
+                    let near = |ring: &Vec<Point>| {
+                        crate::polygon::edges(ring)
+                            .any(|(a, b)| crate::polygon::distance_to_segment(corner, a, b) < 1e-3)
+                    };
+                    let on_wall = crate::polygon::contains(&traced[0], corner)
+                        && !traced[1..]
+                            .iter()
+                            .any(|hole| crate::polygon::contains(hole, corner));
+                    assert!(on_wall || traced.iter().any(near), "{fill:?}: {corner:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_honeycomb_accounts_for_a_curved_wall() {
+        let wall = curved(Fill::Honeycomb);
+        let layout = Layout::of(&wall);
+        let tile = crate::dims::COLUMN_STEP * crate::dims::PITCH;
+        let held: f64 = layout.cells.iter().map(|c| c.covered * tile).sum();
+        assert!((held - wall.area()).abs() < 1e-6, "{held}");
+        // The bow adds wall above the corners, the bowed side takes some away.
+        assert!(wall.area() > 900.0 * 600.0);
+        let above = layout
+            .cells
+            .iter()
+            .filter(|c| layout.centre(c.cell).y > 620.0)
+            .count();
+        assert!(above > 50, "{above}");
+    }
+
     #[test]
     fn the_honeycomb_is_the_default_and_is_unchanged() {
         let wall = Wall::rectangle(1000.0, 650.0);

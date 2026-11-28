@@ -7,7 +7,6 @@ use eframe::egui::{self, Align2, FontId, PointerButton, Sense, Ui};
 use eframe::glow::{self, HasContext as _};
 use hsw_core::mesh::Mesh;
 use hsw_core::plan::Plan;
-use hsw_core::polygon::Bounds;
 use hsw_core::wall::Wall;
 use std::sync::Arc;
 
@@ -402,7 +401,7 @@ impl View3d {
                 return;
             }
         };
-        let Some(bounds) = Bounds::of(wall.outline.iter().copied()) else {
+        let Some(bounds) = wall.bounds() else {
             return;
         };
         let aspect = rect.width() / rect.height().max(1.0);
@@ -418,7 +417,7 @@ impl View3d {
             let resized = self
                 .shown
                 .as_ref()
-                .is_none_or(|shown| Bounds::of(shown.outline.iter().copied()) != Some(bounds));
+                .is_none_or(|shown| shown.bounds() != Some(bounds));
             self.face_wall |= resized;
             self.shown = Some(wall.clone());
         }

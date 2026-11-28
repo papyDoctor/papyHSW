@@ -11,14 +11,18 @@ use hsw_core::hex;
 use hsw_core::layout::{Kind, Layout};
 use hsw_core::plates::Plates;
 use hsw_core::polygon::{self, Bounds};
+use hsw_core::ring::{self, Corner};
 use hsw_core::wall::{RingId, Wall};
 
 /// How near the pointer must come to a point or an edge to take it, in pixels.
 const REACH: f64 = 8.0;
 /// Room left round the wall when it is framed, in pixels.
 const MARGIN: f32 = 70.0;
-/// Edges shorter than this on screen are not labelled with their length.
+/// Edges shorter than this on screen are not labelled with their length,
+/// and have no handle to bend them by.
 const SHORTEST_LABELLED: f32 = 46.0;
+/// Half the width of the handle in the middle of an edge, in pixels.
+const HANDLE: f32 = 4.5;
 /// Cells smaller than this on screen are not drawn: they would be a blur.
 const SMALLEST_CELL: f32 = 2.5;
 /// Cells at least this large on screen have the joints between plates drawn.
@@ -92,7 +96,9 @@ enum Drag {
     Pan,
     /// Moving the selection: where the pointer took it, and its ring as it
     /// was then.
-    Move { press: Point, original: Vec<Point> },
+    Move { press: Point, original: Vec<Corner> },
+    /// Bending an edge by the handle in its middle.
+    Bend { ring: RingId, edge: usize },
     /// Sliding the honeycomb under the wall: where the pointer took it, and
     /// the lattice origin as it was then.
     Slide { press: Point, original: Point },
@@ -163,7 +169,7 @@ impl Canvas {
         let rect = response.rect;
 
         if std::mem::take(&mut self.frame_wall)
-            && let Some(bounds) = Bounds::of(wall.outline.iter().copied())
+            && let Some(bounds) = wall.bounds()
         {
             self.view.frame(rect, bounds);
         }
@@ -179,6 +185,13 @@ impl Canvas {
         let reach = REACH / view.scale;
         self.pointer = response.hover_pos().map(|pos| view.to_wall(rect, pos));
         let under_pointer = self.pointer.and_then(|p| pick(wall, p, reach));
+        // A point wins over the handle of an edge that ends there.
+        let shortest = f64::from(SHORTEST_LABELLED) / view.scale;
+        let handle_at = |wall: &Wall, p: Point| match pick(wall, p, reach) {
+            Some(Selection::Vertex(..)) => None,
+            _ => selection::bend_handle(wall, p, reach, shortest),
+        };
+        let handle = self.pointer.and_then(|p| handle_at(wall, p));
 
         if response.drag_started() {
             let press = ui
@@ -186,13 +199,18 @@ impl Canvas {
                 .map(|pos| view.to_wall(rect, pos))
                 .filter(|_| response.drag_started_by(PointerButton::Primary));
             let taken = press.and_then(|p| pick(wall, p, reach).map(|s| (p, s)));
+            let bent = press.and_then(|p| handle_at(wall, p));
             let shift = ui.input(|i| i.modifiers.shift);
-            self.drag = Some(match (press, taken) {
-                (Some(press), _) if shift => Drag::Slide {
+            self.drag = Some(match (press, bent, taken) {
+                (Some(press), _, _) if shift => Drag::Slide {
                     press,
                     original: wall.lattice_origin,
                 },
-                (_, Some((press, taken))) => {
+                (_, Some((ring, edge)), _) => {
+                    *selection = Some(Selection::Edge(ring, edge));
+                    Drag::Bend { ring, edge }
+                }
+                (_, _, Some((press, taken))) => {
                     *selection = Some(taken);
                     Drag::Move {
                         press,
@@ -214,6 +232,13 @@ impl Canvas {
                     {
                         let by = view.to_wall(rect, pos) - *press;
                         selection::move_from(wall, moving, original, by, snap);
+                    }
+                }
+                Some(Drag::Bend { ring, edge }) => {
+                    if let Some(pos) = response.interact_pointer_pos()
+                        && *edge < wall.ring(*ring).len()
+                    {
+                        selection::bend_to(wall, *ring, *edge, view.to_wall(rect, pos), snap);
                     }
                 }
                 Some(Drag::Slide { press, original }) => {
@@ -245,14 +270,15 @@ impl Canvas {
 
         if self.drag.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-        } else if under_pointer.is_some() {
+        } else if under_pointer.is_some() || handle.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
 
-        let highlighted = if self.drag.is_some() {
-            None
-        } else {
-            under_pointer
+        let dragging = self.drag.is_some();
+        let highlighted = under_pointer.filter(|_| !dragging);
+        let handle = match self.drag {
+            Some(Drag::Bend { ring, edge }) => Some((ring, edge)),
+            _ => handle.filter(|_| !dragging),
         };
         Painting {
             painter: &painter,
@@ -260,7 +286,7 @@ impl Canvas {
             view: self.view,
             palette: Palette::of(ui.visuals()),
         }
-        .paint(wall, *selection, highlighted, scene);
+        .paint(wall, *selection, highlighted, handle, scene);
     }
 }
 
@@ -299,6 +325,7 @@ impl Painting<'_> {
         wall: &Wall,
         selection: Option<Selection>,
         highlighted: Option<Selection>,
+        handle: Option<(RingId, usize)>,
         scene: &Scene,
     ) {
         let faulty = scene.faulty;
@@ -327,7 +354,8 @@ impl Painting<'_> {
                 self.joints(layout, plates);
             }
         }
-        for (id, ring) in wall.rings() {
+        let traced = wall.traced();
+        for ((id, ring), traced) in wall.rings().zip(&traced) {
             let whole_ring = |s: Option<Selection>| s.is_some() && s == hole_selection(id);
             let colour = if faulty.contains(&id) {
                 self.palette.fault
@@ -341,38 +369,44 @@ impl Painting<'_> {
                 RingId::Hole(_) if whole_ring(selection) || whole_ring(highlighted) => 2.5,
                 RingId::Hole(_) => 1.5,
             };
-            let points = ring.iter().map(|&p| self.screen(p)).collect();
+            let points = traced.iter().map(|&p| self.screen(p)).collect();
             self.painter
                 .add(egui::Shape::closed_line(points, Stroke::new(width, colour)));
-            self.lengths(id, ring, selection);
+            let material_on_left = (polygon::signed_area(traced) >= 0.0) == (id == RingId::Outline);
+            self.lengths(id, ring, material_on_left, selection);
         }
         for (shown, emphasis) in [(highlighted, 0.6), (selection, 1.0)] {
             match shown {
                 Some(Selection::Edge(ring, i)) => {
-                    let (a, b) = polygon::edge(wall.ring(ring), i);
+                    let side = ring::side(wall.ring(ring), i);
+                    let mut points: Vec<Pos2> =
+                        side.points().into_iter().map(|p| self.screen(p)).collect();
+                    points.push(self.screen(side.b));
                     let stroke = Stroke::new(4.0, self.palette.accent.gamma_multiply(emphasis));
-                    self.painter
-                        .line_segment([self.screen(a), self.screen(b)], stroke);
+                    self.painter.add(egui::Shape::line(points, stroke));
                 }
                 Some(Selection::Vertex(ring, i)) => {
                     let colour = self.palette.accent.gamma_multiply(emphasis);
                     self.painter
-                        .circle_filled(self.screen(wall.ring(ring)[i]), 7.0, colour);
+                        .circle_filled(self.screen(wall.ring(ring)[i].at), 7.0, colour);
                 }
                 _ => {}
             }
         }
-        for (_, ring) in wall.rings() {
-            for &p in ring {
-                let at = self.screen(p);
+        for (id, ring) in wall.rings() {
+            for (i, side) in ring::sides(ring).enumerate() {
+                let at = self.screen(side.a);
                 self.painter.circle_filled(at, 3.5, self.palette.background);
                 self.painter
                     .circle_stroke(at, 3.5, Stroke::new(1.5, self.palette.ink));
+                if side.length() * self.view.scale >= f64::from(SHORTEST_LABELLED) {
+                    self.handle(self.screen(side.middle()), handle == Some((id, i)));
+                }
             }
         }
         if let Some(Selection::Edge(ring, i)) = selection {
-            let (a, b) = polygon::edge(wall.ring(ring), i);
-            let (from, to) = (self.screen(a), self.screen(b));
+            let side = ring::side(wall.ring(ring), i);
+            let (from, to) = (self.screen(side.a), self.screen(side.b));
             let along = (to - from).normalized() * 16.0;
             self.label(from - along, "A", self.palette.accent);
             self.label(to + along, "B", self.palette.accent);
@@ -381,6 +415,23 @@ impl Painting<'_> {
 
     fn screen(&self, p: Point) -> Pos2 {
         self.view.to_screen(self.rect, p)
+    }
+
+    /// The handle an edge is bent by: a small diamond in its middle.
+    fn handle(&self, at: Pos2, taken: bool) {
+        let corners = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]
+            .map(|(x, y)| at + egui::Vec2::new(x, y) * HANDLE)
+            .to_vec();
+        let (fill, line) = if taken {
+            (self.palette.accent, self.palette.accent)
+        } else {
+            (self.palette.background, self.palette.faint)
+        };
+        self.painter.add(egui::Shape::convex_polygon(
+            corners,
+            fill,
+            Stroke::new(1.0, line),
+        ));
     }
 
     fn label(&self, at: Pos2, text: impl ToString, colour: Color32) {
@@ -537,13 +588,21 @@ impl Painting<'_> {
         }
     }
 
-    /// The length of each edge, written beside it on the side away from the
-    /// wall's material.
-    fn lengths(&self, id: RingId, ring: &[Point], selection: Option<Selection>) {
-        let material_on_left = (polygon::signed_area(ring) >= 0.0) == (id == RingId::Outline);
-        for (i, (a, b)) in polygon::edges(ring).enumerate() {
-            let (from, to) = (self.screen(a), self.screen(b));
-            if from.distance(to) < SHORTEST_LABELLED {
+    /// The length of each edge from end to end, and the radius of one that
+    /// is an arc, written beside its middle on the side away from the wall's
+    /// material.
+    fn lengths(
+        &self,
+        id: RingId,
+        ring: &[Corner],
+        material_on_left: bool,
+        selection: Option<Selection>,
+    ) {
+        let circle = ring::as_circle(ring);
+        for (i, side) in ring::sides(ring).enumerate() {
+            let (from, to) = (self.screen(side.a), self.screen(side.b));
+            // A circle is labelled once, with its diameter.
+            if from.distance(to) < SHORTEST_LABELLED || (circle.is_some() && i > 0) {
                 continue;
             }
             // On screen y runs down, so `rot90` of the edge points to the
@@ -562,11 +621,17 @@ impl Painting<'_> {
                 a if a < -0.4 => egui::Align::Max,
                 _ => egui::Align::Center,
             };
-            let middle = from + (to - from) / 2.0;
+            let text = match (circle, side.radius()) {
+                (Some((_, diameter)), _) => format!("Ø {}", millimetres(diameter)),
+                (None, Some(radius)) => {
+                    format!("{}  R {}", millimetres(side.chord()), millimetres(radius))
+                }
+                (None, None) => millimetres(side.chord()),
+            };
             self.painter.text(
-                middle + away * 8.0,
+                self.screen(side.middle()) + away * (HANDLE + 6.0),
                 Align2([facing(away.x), facing(away.y)]),
-                millimetres(a.distance(b)),
+                text,
                 FontId::proportional(12.0),
                 colour,
             );
@@ -847,8 +912,63 @@ mod tests {
         rig.button(pos, true);
         rig.button(pos, false);
         assert_eq!(rig.wall.outline.len(), 5);
-        assert!(rig.wall.outline[1].distance(Point::new(800.0, 0.0)) < 1e-9);
+        assert!(rig.wall.outline[1].at.distance(Point::new(800.0, 0.0)) < 1e-9);
         assert_eq!(rig.selection, Some(Selection::Vertex(RingId::Outline, 1)));
+    }
+
+    #[test]
+    fn dragging_the_middle_of_an_edge_bends_it() {
+        let mut rig = Rig::new();
+        let scale = rig.canvas.view.scale;
+        // The top edge runs right to left; 204 mm up is to its right, and
+        // the 10 mm grid makes it 200. Sideways movement changes nothing.
+        let by = egui::Vec2::new(30.0, (-204.0 * scale) as f32);
+        rig.drag(rig.at(1200.0, 1200.0), by);
+        assert_eq!(rig.wall.outline[2].bend, 200.0);
+        assert_eq!(rig.selection, Some(Selection::Edge(RingId::Outline, 2)));
+        let mut straightened = rig.wall.clone();
+        straightened.outline[2].bend = 0.0;
+        assert_eq!(straightened, Wall::rectangle(2400.0, 1200.0));
+        // The handle has moved with the bulge, and is taken from there.
+        rig.drag(
+            rig.at(1200.0, 1400.0),
+            egui::Vec2::new(0.0, (500.0 * scale) as f32),
+        );
+        assert_eq!(rig.wall.outline[2].bend, -300.0);
+        // Away from the handle the edge is moved, bend and all.
+        rig.drag(
+            rig.at(0.0, 300.0),
+            egui::Vec2::new((-100.0 * scale) as f32, 0.0),
+        );
+        assert_eq!(rig.wall.outline[3], Point::new(-100.0, 1200.0));
+        assert_eq!(rig.wall.outline[2].bend, -300.0);
+    }
+
+    #[test]
+    fn dragging_a_point_of_a_round_hole_resizes_it() {
+        let mut rig = Rig::new();
+        rig.wall
+            .holes
+            .push(ring::circle(Point::new(1200.0, 600.0), 400.0));
+        let scale = rig.canvas.view.scale;
+        rig.drag(
+            rig.at(1400.0, 600.0),
+            egui::Vec2::new((200.0 * scale) as f32, 0.0),
+        );
+        assert_eq!(
+            ring::as_circle(&rig.wall.holes[0]),
+            Some((Point::new(1300.0, 600.0), 600.0))
+        );
+        // Taken by its inside, the hole moves whole.
+        rig.drag(
+            rig.at(1300.0, 600.0),
+            egui::Vec2::new(0.0, (-100.0 * scale) as f32),
+        );
+        assert_eq!(
+            ring::as_circle(&rig.wall.holes[0]),
+            Some((Point::new(1300.0, 700.0), 600.0))
+        );
+        assert_eq!(rig.selection, Some(Selection::Hole(0)));
     }
 
     #[test]

@@ -129,7 +129,7 @@ fn row(cell: Cell) -> i32 {
 /// the wall stays bare.
 pub fn split(wall: &Wall, layout: &Layout) -> Option<Plates> {
     let block = Block::for_bed(wall.bed)?;
-    let wall_bounds = Bounds::of(wall.outline.iter().copied());
+    let wall_bounds = wall.bounds();
     let (start_column, start_row) = best_start(layout, block);
     let block_of = |cell: Cell| {
         (
@@ -431,7 +431,7 @@ mod tests {
         for plate in &plates.plates {
             let middle = plate.middle(&layout);
             assert!(
-                crate::polygon::contains(&wall.outline, middle),
+                crate::polygon::contains(&wall.traced()[0], middle),
                 "{:?}",
                 plate.block
             );

@@ -11,7 +11,7 @@ use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use hsw_core::Point;
 use hsw_core::import::{self, ImportError};
 use hsw_core::plan::Plan;
-use hsw_core::polygon::Bounds;
+use hsw_core::ring;
 use hsw_core::solid::{self, Part};
 use hsw_core::{export, wall};
 use wall::{Fill, LoadError, Problem, RingId, Wall, rectangle};
@@ -121,11 +121,17 @@ impl App {
         self.history.redo(&mut self.wall);
     }
 
-    fn add_hole(&mut self) {
+    /// A new hole in the middle of what the drawing shows: square, or round.
+    fn add_hole(&mut self, round: bool) {
         let centre = self.canvas.view.centre;
         let corner = |centre: f64| selection::snap(centre - NEW_HOLE / 2.0, self.snap);
         let corner = Point::new(corner(centre.x), corner(centre.y));
-        self.wall.holes.push(rectangle(corner, NEW_HOLE, NEW_HOLE));
+        self.wall.holes.push(if round {
+            let half = Point::new(NEW_HOLE / 2.0, NEW_HOLE / 2.0);
+            ring::circle(corner + half, NEW_HOLE)
+        } else {
+            rectangle(corner, NEW_HOLE, NEW_HOLE)
+        });
         self.selection = Some(Selection::Hole(self.wall.holes.len() - 1));
     }
 
@@ -162,8 +168,7 @@ impl App {
                     .map_err(|error| explain_import(&error))
             }
             Kind::Photo => {
-                let wall = Bounds::of(self.wall.outline.iter().copied());
-                let wall = wall.expect("a wall has an outline");
+                let wall = self.wall.bounds().expect("a wall has an outline");
                 Photo::load(ctx, &opened.bytes, wall)
                     .map(|photo| self.photo = Some(photo))
                     .map_err(|error| format!("Unreadable picture: {error}"))
@@ -261,7 +266,10 @@ impl App {
             }
             ui.separator();
             if ui.button("Add a hole").clicked() {
-                self.add_hole();
+                self.add_hole(false);
+            }
+            if ui.button("Add a round hole").clicked() {
+                self.add_hole(true);
             }
             if ui.button("Fit").clicked() {
                 self.canvas.frame_wall = true;

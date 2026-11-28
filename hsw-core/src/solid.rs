@@ -125,10 +125,11 @@ struct Opening {
 
 /// The rings of `wall` turned so that the wall's material is on their left.
 pub(crate) fn material_on_left(wall: &Wall) -> Vec<Vec<Point>> {
-    wall.rings()
-        .map(|(id, ring)| {
-            let mut ring = ring.to_vec();
-            let is_outline = id == crate::wall::RingId::Outline;
+    wall.traced()
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut ring)| {
+            let is_outline = index == 0;
             if (polygon::signed_area(&ring) > 0.0) != is_outline {
                 ring.reverse();
             }
@@ -333,9 +334,10 @@ pub fn plate_mesh(wall: &Wall, layout: &Layout, plate: &Plate) -> Mesh {
         thickness: PLATE_THICKNESS,
     };
     for shape in &shapes {
+        // An opening on a scrap too small to keep goes with the scrap.
         let inside: Vec<&Opening> = openings
             .iter()
-            .filter(|(at, _)| shapes.len() == 1 || polygon::contains(&shape.outer, *at))
+            .filter(|(at, _)| polygon::contains(&shape.outer, *at))
             .map(|(_, opening)| opening)
             .collect();
         builder.shape(shape, &inside);
@@ -533,6 +535,7 @@ mod tests {
         let wall = attic();
         let layout = Layout::of(&wall);
         let wall_rings = material_on_left(&wall);
+        let traced = wall.traced();
         let (mut opened, mut solid) = (0, 0);
         for placed in layout.cells.iter().filter(|c| c.kind == Kind::Cut) {
             let centre = layout.centre(placed.cell);
@@ -544,8 +547,8 @@ mod tests {
             let outline = &opening.levels[0].1;
             assert!(-polygon::signed_area(outline) >= SMALLEST_OPENING);
             for &corner in outline {
-                assert!(polygon::contains(&wall.outline, corner));
-                assert!(!polygon::contains(&wall.holes[0], corner));
+                assert!(polygon::contains(&traced[0], corner));
+                assert!(!polygon::contains(&traced[1], corner));
                 for ring in &wall_rings {
                     for (a, b) in polygon::edges(ring) {
                         let gap = polygon::distance_to_segment(corner, a, b);
@@ -620,8 +623,12 @@ mod tests {
     #[test]
     fn the_triangles_of_a_shape_cover_it_exactly() {
         let shape = Shape {
-            outer: rectangle(p(0.0, 0.0), 10.0, 8.0),
-            holes: vec![clockwise(rectangle(p(2.0, 2.0), 3.0, 4.0))],
+            outer: crate::ring::trace(&rectangle(p(0.0, 0.0), 10.0, 8.0)),
+            holes: vec![clockwise(crate::ring::trace(&rectangle(
+                p(2.0, 2.0),
+                3.0,
+                4.0,
+            )))],
         };
         assert_eq!(shape.area(), 80.0 - 12.0);
         let covered: f64 = triangles(&shape)

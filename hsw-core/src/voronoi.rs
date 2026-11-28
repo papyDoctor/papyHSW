@@ -111,9 +111,11 @@ impl Pattern {
         let settings = &wall.voronoi;
         let origin = wall.lattice_origin;
         let mut cells = Vec::new();
-        let Some(bounds) = Bounds::of(wall.outline.iter().copied()) else {
+        let Some(bounds) = wall.bounds() else {
             return Pattern { cells };
         };
+        let traced = wall.traced();
+        let (wall_outline, holes) = traced.split_first().expect("a wall has an outline");
         let square_of = |v: f64, from: f64| ((v - from) / settings.cell_size).floor() as i32;
         let columns = square_of(bounds.min.x, origin.x) - 2..=square_of(bounds.max.x, origin.x) + 2;
         let rows = square_of(bounds.min.y, origin.y) - 2..=square_of(bounds.max.y, origin.y) + 2;
@@ -125,12 +127,11 @@ impl Pattern {
                 if outline.len() < 3 || area <= 0.0 {
                     continue;
                 }
-                let in_holes: f64 = wall
-                    .holes
+                let in_holes: f64 = holes
                     .iter()
                     .map(|hole| polygon::area_within(hole, &outline))
                     .sum();
-                let covered = (polygon::area_within(&wall.outline, &outline) - in_holes) / area;
+                let covered = (polygon::area_within(wall_outline, &outline) - in_holes) / area;
                 if covered > NEGLIGIBLE {
                     cells.push(Cell {
                         square,
@@ -356,7 +357,7 @@ mod tests {
     fn reshaping_the_wall_moves_no_point() {
         let before = Pattern::of(&attic());
         let mut reshaped = attic();
-        reshaped.outline[3] = p(300.0, 900.0);
+        reshaped.outline[3] = p(300.0, 900.0).into();
         reshaped.holes.clear();
         let after = Pattern::of(&reshaped);
         let mut shared = 0;

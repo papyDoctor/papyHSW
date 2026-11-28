@@ -13,6 +13,7 @@ pub mod mesh;
 pub mod plan;
 pub mod plates;
 pub mod polygon;
+pub mod ring;
 pub mod solid;
 pub mod stl;
 pub mod voronoi;
