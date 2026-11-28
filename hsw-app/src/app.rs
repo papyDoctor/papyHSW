@@ -356,7 +356,10 @@ impl eframe::App for App {
                 let has_plates = plan.is_some_and(|plan| plan.plate_count().unwrap_or(0) > 0);
                 match (self.mode, plan) {
                     (Mode::Solid, Some(plan)) if has_plates => {
-                        self.view3d.show(ui, &self.wall, plan);
+                        // The wall the plan is of: the side panel may just
+                        // have changed the wall itself, and the plan follows
+                        // on the next frame.
+                        self.view3d.show(ui, &self.laid_out, plan);
                     }
                     (Mode::Solid, _) => {
                         ui.centered_and_justified(|ui| {
