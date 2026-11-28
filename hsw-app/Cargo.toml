@@ -7,7 +7,14 @@ license.workspace = true
 
 [dependencies]
 hsw-core = { path = "../hsw-core" }
-eframe = { version = "0.35", default-features = false, features = ["glow", "default_fonts", "persistence"] }
+# `x11` and `wayland` only matter on Linux, where the window needs one of them.
+eframe = { version = "0.35", default-features = false, features = [
+    "glow",
+    "default_fonts",
+    "persistence",
+    "x11",
+    "wayland",
+] }
 rfd = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
