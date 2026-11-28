@@ -37,9 +37,83 @@ const SMALLEST_OPENING: f64 = 10.0;
 
 /// A piece of footprint: a boundary running counter-clockwise, and holes in
 /// it running clockwise. Either way the material is on the left.
-struct Shape {
-    outer: Vec<Point>,
-    holes: Vec<Vec<Point>>,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shape {
+    pub outer: Vec<Point>,
+    pub holes: Vec<Vec<Point>>,
+}
+
+impl Shape {
+    pub fn area(&self) -> f64 {
+        polygon::signed_area(&self.outer)
+            + self
+                .holes
+                .iter()
+                .map(|h| polygon::signed_area(h))
+                .sum::<f64>()
+    }
+
+    /// Its rings as the overlay takes them.
+    pub(crate) fn contours(&self) -> impl Iterator<Item = Vec<[f64; 2]>> + '_ {
+        std::iter::once(&self.outer)
+            .chain(&self.holes)
+            .map(|ring| ring.iter().map(|p| [p.x, p.y]).collect())
+    }
+}
+
+/// What an overlay returns, as shapes wound the way the rest expects, less
+/// those smaller than `smallest`.
+pub(crate) fn shapes(overlaid: Vec<Vec<Vec<[f64; 2]>>>, smallest: f64) -> Vec<Shape> {
+    overlaid
+        .into_iter()
+        .filter_map(|contours| {
+            let mut rings = contours
+                .into_iter()
+                .map(|ring| ring.into_iter().map(Point::from).collect::<Vec<Point>>());
+            let mut outer = rings.next()?;
+            if polygon::signed_area(&outer) < 0.0 {
+                outer.reverse();
+            }
+            let shape = Shape {
+                outer,
+                holes: rings.map(clockwise).collect(),
+            };
+            (shape.area() >= smallest).then_some(shape)
+        })
+        .collect()
+}
+
+/// A shape cut into triangles, to paint it flat.
+pub fn triangles(shape: &Shape) -> Vec<[Point; 3]> {
+    let rings = || std::iter::once(&shape.outer).chain(&shape.holes);
+    let points: Vec<Point> = rings().flatten().copied().collect();
+    let flat: Vec<f64> = points.iter().flat_map(|p| [p.x, p.y]).collect();
+    let mut hole_starts = Vec::new();
+    let mut count = 0;
+    for ring in rings() {
+        if count > 0 {
+            hole_starts.push(count);
+        }
+        count += ring.len();
+    }
+    earcutr::earcut(&flat, &hole_starts, 2)
+        .unwrap_or_default()
+        .chunks_exact(3)
+        .map(|t| [points[t[0]], points[t[1]], points[t[2]]])
+        .collect()
+}
+
+/// Flat shapes raised to `thickness`: a closed surface for each.
+pub(crate) fn extruded(shapes: &[Shape], thickness: f64) -> Mesh {
+    let mut builder = Builder {
+        mesh: Mesh::default(),
+        thickness,
+    };
+    for shape in shapes {
+        builder.shape(shape, &[]);
+    }
+    builder.mesh.close_flat_cracks();
+    builder.mesh
 }
 
 /// An opening through the plate: its outline at each of a series of heights,
@@ -50,7 +124,7 @@ struct Opening {
 }
 
 /// The rings of `wall` turned so that the wall's material is on their left.
-fn material_on_left(wall: &Wall) -> Vec<Vec<Point>> {
+pub(crate) fn material_on_left(wall: &Wall) -> Vec<Vec<Point>> {
     wall.rings()
         .map(|(id, ring)| {
             let mut ring = ring.to_vec();
@@ -91,25 +165,12 @@ fn footprint(layout: &Layout, plate: &Plate, wall_rings: &[Vec<Point>]) -> Vec<S
     } else {
         (Vec::new(), OverlayRule::Subject)
     };
-    tiles
-        .overlay(&wall, rule, FillRule::NonZero)
-        .into_iter()
-        .filter_map(|contours| {
-            let mut rings = contours
-                .into_iter()
-                .map(|ring| ring.into_iter().map(Point::from).collect::<Vec<Point>>());
-            let mut outer = rings.next()?;
-            if polygon::signed_area(&outer) < 0.0 {
-                outer.reverse();
-            }
-            let holes: Vec<Vec<Point>> = rings.map(clockwise).collect();
-            let area = polygon::signed_area(&outer)
-                + holes.iter().map(|h| polygon::signed_area(h)).sum::<f64>();
-            // The same rule as for plates, for a piece only the true
-            // geometry shows to be separate.
-            (area >= SMALLEST_PLATE * tile_area).then_some(Shape { outer, holes })
-        })
-        .collect()
+    // The same rule as for plates, for a piece only the true geometry shows
+    // to be separate.
+    shapes(
+        tiles.overlay(&wall, rule, FillRule::NonZero),
+        SMALLEST_PLATE * tile_area,
+    )
 }
 
 /// The opening of a cell the wall cuts, or `None` if it would be a slit.
@@ -154,9 +215,10 @@ fn bore(centre: Point) -> Opening {
     Opening { levels }
 }
 
-#[derive(Default)]
 struct Builder {
     mesh: Mesh,
+    /// How far the footprint is raised.
+    thickness: f64,
 }
 
 impl Builder {
@@ -223,7 +285,7 @@ impl Builder {
         let mut bottom: Vec<Vec<u32>> = Vec::new();
         let mut top: Vec<Vec<u32>> = Vec::new();
         for ring in std::iter::once(&shape.outer).chain(&shape.holes) {
-            let (low, high) = (self.ring(ring, 0.0), self.ring(ring, PLATE_THICKNESS));
+            let (low, high) = (self.ring(ring, 0.0), self.ring(ring, self.thickness));
             self.band(&low, &high);
             bottom.push(low);
             top.push(high);
@@ -266,7 +328,10 @@ pub fn plate_mesh(wall: &Wall, layout: &Layout, plate: &Plate) -> Mesh {
             Some((opening.levels[0].1[0], opening))
         })
         .collect();
-    let mut builder = Builder::default();
+    let mut builder = Builder {
+        mesh: Mesh::default(),
+        thickness: PLATE_THICKNESS,
+    };
     for shape in &shapes {
         let inside: Vec<&Opening> = openings
             .iter()
@@ -550,5 +615,19 @@ mod tests {
             on_bed == on_top
         });
         assert!(flat.is_some());
+    }
+
+    #[test]
+    fn the_triangles_of_a_shape_cover_it_exactly() {
+        let shape = Shape {
+            outer: rectangle(p(0.0, 0.0), 10.0, 8.0),
+            holes: vec![clockwise(rectangle(p(2.0, 2.0), 3.0, 4.0))],
+        };
+        assert_eq!(shape.area(), 80.0 - 12.0);
+        let covered: f64 = triangles(&shape)
+            .iter()
+            .map(|t| polygon::signed_area(t).abs())
+            .sum();
+        assert!((covered - shape.area()).abs() < 1e-9);
     }
 }

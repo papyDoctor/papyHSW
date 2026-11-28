@@ -1,11 +1,10 @@
 //! Parts as files: STL and 3MF, as bytes.
 
 use crate::Point;
-use crate::layout::Layout;
 use crate::mesh::Mesh;
-use crate::plates::Plates;
+use crate::plan::Piece;
 use crate::polygon::Bounds;
-use crate::solid::{self, Part};
+use crate::solid::Part;
 use crate::stl;
 use crate::wall::Wall;
 use std::fmt::Write as _;
@@ -91,7 +90,7 @@ pub fn three_mf(part: &Part) -> Vec<u8> {
 /// hand when hanging them. The numbers are those of the exported files.
 ///
 /// Drawn in millimetres and sized to an A4 sheet laid sideways.
-pub fn assembly_plan(wall: &Wall, layout: &Layout, plates: &Plates) -> String {
+pub fn assembly_plan(wall: &Wall, pieces: &[Piece]) -> String {
     let bounds = Bounds::of(wall.outline.iter().copied()).unwrap_or(Bounds {
         min: Point::default(),
         max: Point::default(),
@@ -125,29 +124,23 @@ pub fn assembly_plan(wall: &Wall, layout: &Layout, plates: &Plates) -> String {
     let _ = writeln!(
         svg,
         r#"<title>{} plates for a {:.0} × {:.0} mm bed</title>"#,
-        plates.plates.len(),
+        pieces.len(),
         wall.bed.width,
         wall.bed.depth
     );
-    for (index, plate) in plates.plates.iter().enumerate() {
-        let shade = if (plate.block.0 + plate.block.1).rem_euclid(2) == 0 {
-            "#d5e3fa"
-        } else {
-            "#f1f5fd"
-        };
-        let outline = solid::plate_outline(wall, layout, plate);
+    for (index, piece) in pieces.iter().enumerate() {
+        let shade = ["#d5e3fa", "#f1f5fd"][piece.shade % 2];
         let _ = writeln!(
             svg,
             r##"<path d="{}" fill="{shade}" fill-rule="evenodd" stroke="#24426e" stroke-width="{thin:.2}"/>"##,
-            path(&outline)
+            path(&piece.outline)
         );
-        let middle = plate.middle(layout);
-        let size = 0.3 * plate.bounds.width().min(plate.bounds.height()).max(40.0);
+        let size = 0.3 * piece.bounds.width().min(piece.bounds.height()).max(40.0);
         let _ = writeln!(
             svg,
             r##"<text x="{:.2}" y="{:.2}" font-family="sans-serif" font-size="{size:.1}" text-anchor="middle" dominant-baseline="central" fill="#111">{}</text>"##,
-            x(middle),
-            y(middle),
+            x(piece.middle),
+            y(piece.middle),
             index + 1
         );
     }
@@ -252,7 +245,6 @@ mod tests {
         // STL has no shared vertices and rounds to f32: a slicer joins the
         // triangles back up by where their corners are. Do the same.
         use crate::Point;
-        use crate::layout::Layout;
         use crate::wall::{Wall, rectangle};
         use std::collections::HashMap;
 
@@ -267,9 +259,7 @@ mod tests {
             ],
             vec![rectangle(p(380.0, 150.0), 140.0, 180.0)],
         );
-        let layout = Layout::of(&wall);
-        let plates = crate::plates::split(&wall, &layout).unwrap();
-        for part in crate::solid::parts(&wall, &layout, &plates) {
+        for part in crate::plan::Plan::of(&wall).parts(&wall) {
             let mut index_of: HashMap<[u32; 3], u32> = HashMap::new();
             let mut mesh = Mesh::default();
             for triangle in stl::parse(&stl::write(&part.mesh)).unwrap() {
@@ -300,22 +290,21 @@ mod tests {
         let p = Point::new;
         let mut wall = Wall::rectangle(1000.0, 650.0);
         wall.holes.push(rectangle(p(400.0, 200.0), 150.0, 150.0));
-        let layout = Layout::of(&wall);
-        let plates = crate::plates::split(&wall, &layout).unwrap();
-        let svg = assembly_plan(&wall, &layout, &plates);
+        let pieces = crate::plan::Plan::of(&wall).pieces(&wall);
+        let svg = assembly_plan(&wall, &pieces);
         let document = roxmltree::Document::parse(&svg).expect("well-formed SVG");
         let texts: Vec<&str> = document
             .descendants()
             .filter(|node| node.has_tag_name("text"))
             .filter_map(|node| node.text())
             .collect();
-        let expected: Vec<String> = (1..=plates.plates.len()).map(|n| n.to_string()).collect();
+        let expected: Vec<String> = (1..=pieces.len()).map(|n| n.to_string()).collect();
         assert_eq!(texts, expected);
         // One shape per plate, and the wall drawn over them.
         let paths = document
             .descendants()
             .filter(|node| node.has_tag_name("path"));
-        assert_eq!(paths.count(), plates.plates.len() + 1);
+        assert_eq!(paths.count(), pieces.len() + 1);
         // 1000 × 650 with a margin of 40 all round, sized to an A4 width.
         let root = document.root_element();
         assert_eq!(root.attribute("viewBox"), Some("0 0 1080.00 730.00"));

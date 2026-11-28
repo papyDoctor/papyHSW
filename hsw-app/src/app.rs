@@ -1,6 +1,6 @@
 //! The planner's window: toolbar, drawing, inspector.
 
-use crate::canvas::{Canvas, Scene, millimetres};
+use crate::canvas::{Canvas, Drawn, Scene, millimetres};
 use crate::files::{Files, Kind};
 use crate::history::History;
 use crate::inspector::{Facts, Inspector};
@@ -10,12 +10,11 @@ use crate::view3d::View3d;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use hsw_core::Point;
 use hsw_core::import::{self, ImportError};
-use hsw_core::layout::Layout;
-use hsw_core::plates::{self, Plates};
+use hsw_core::plan::Plan;
 use hsw_core::polygon::Bounds;
 use hsw_core::solid::{self, Part};
 use hsw_core::{export, wall};
-use wall::{LoadError, Problem, RingId, Wall, rectangle};
+use wall::{Fill, LoadError, Problem, RingId, Wall, rectangle};
 
 /// Where the wall is kept between sessions.
 const STORAGE_KEY: &str = "wall";
@@ -51,10 +50,12 @@ pub struct App {
     inspector: Inspector,
     files: Files,
     snap: f64,
-    /// The honeycomb over `laid_out`, which is the wall as it was when the
-    /// cells were last worked out, and the plates it is split into.
-    layout: Layout,
-    plates: Option<Plates>,
+    /// The cells and plates of `laid_out`, which is the wall as it was when
+    /// they were last worked out.
+    plan: Plan,
+    /// The Voronoi decoration cut into triangles to paint; empty for a
+    /// honeycomb, whose cells are painted one by one.
+    decoration: Vec<Drawn>,
     laid_out: Wall,
     show_honeycomb: bool,
     show_plates: bool,
@@ -85,13 +86,13 @@ impl App {
         let wall = stored
             .and_then(|json| Wall::from_json(&json).ok())
             .unwrap_or_else(blank_wall);
-        let layout = Layout::of(&wall);
+        let plan = Plan::of(&wall);
         Self {
             mode: Mode::Plan,
             view3d: View3d::new(cc.gl.as_deref()),
             history: History::new(&wall),
-            plates: plates::split(&wall, &layout),
-            layout,
+            decoration: decoration(&plan),
+            plan,
             laid_out: wall.clone(),
             show_honeycomb: true,
             show_plates: true,
@@ -130,10 +131,7 @@ impl App {
 
     /// The plates of the wall as it is this instant, ready to print.
     fn parts(&self) -> Vec<Part> {
-        let layout = Layout::of(&self.wall);
-        plates::split(&self.wall, &layout)
-            .map(|plates| solid::parts(&self.wall, &layout, &plates))
-            .unwrap_or_default()
+        Plan::of(&self.wall).parts(&self.wall)
     }
 
     fn receive_file(&mut self, ctx: &egui::Context) {
@@ -214,7 +212,7 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let printable = self.plates.as_ref().is_some_and(|p| !p.plates.is_empty())
+            let printable = self.plan.plate_count().is_some_and(|count| count > 0)
                 && self.wall.problems().is_empty();
             ui.menu_button("File", |ui| {
                 if ui.button("New").clicked() {
@@ -246,11 +244,9 @@ impl App {
                         self.files.save(ui.ctx(), STL_NAME, file);
                     }
                     if ui.button("Numbered assembly plan (SVG)…").clicked() {
-                        let layout = Layout::of(&self.wall);
-                        if let Some(plates) = plates::split(&self.wall, &layout) {
-                            let plan = export::assembly_plan(&self.wall, &layout, &plates);
-                            self.files.save(ui.ctx(), PLAN_NAME, plan.into_bytes());
-                        }
+                        let pieces = Plan::of(&self.wall).pieces(&self.wall);
+                        let plan = export::assembly_plan(&self.wall, &pieces);
+                        self.files.save(ui.ctx(), PLAN_NAME, plan.into_bytes());
                     }
                 });
             });
@@ -274,7 +270,11 @@ impl App {
             ui.separator();
             ui.selectable_value(&mut self.mode, Mode::Plan, "2D");
             ui.selectable_value(&mut self.mode, Mode::Solid, "3D");
-            ui.checkbox(&mut self.show_honeycomb, "Honeycomb");
+            let pattern = match self.wall.fill {
+                Fill::Honeycomb => "Honeycomb",
+                Fill::Voronoi => "Voronoi",
+            };
+            ui.checkbox(&mut self.show_honeycomb, pattern);
             ui.add_enabled_ui(self.show_honeycomb, |ui| {
                 ui.checkbox(&mut self.show_plates, "Printer plate");
             });
@@ -317,13 +317,12 @@ impl eframe::App for App {
         self.selection = self.selection.filter(|s| s.exists_in(&self.wall));
         let problems = self.wall.problems();
         if self.wall != self.laid_out {
-            self.layout = Layout::of(&self.wall);
-            self.plates = plates::split(&self.wall, &self.layout);
+            self.plan = Plan::of(&self.wall);
+            self.decoration = decoration(&self.plan);
             self.laid_out = self.wall.clone();
         }
         // A wall that crosses itself has no inside to put cells in.
-        let honeycomb = problems.is_empty().then_some(&self.layout);
-        let plates = self.plates.as_ref().filter(|_| honeycomb.is_some());
+        let plan = problems.is_empty().then_some(&self.plan);
         egui::Panel::right("inspector")
             .resizable(false)
             .exact_size(250.0)
@@ -331,8 +330,7 @@ impl eframe::App for App {
                 ui.add_space(6.0);
                 let facts = Facts {
                     problems: &problems,
-                    honeycomb,
-                    plates,
+                    plan,
                 };
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     self.inspector.show(
@@ -346,26 +344,40 @@ impl eframe::App for App {
             });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| match (self.mode, plates) {
-                (Mode::Solid, Some(plates)) => {
-                    self.view3d.show(ui, &self.wall, &self.layout, plates);
-                }
-                (Mode::Solid, None) => {
-                    ui.centered_and_justified(|ui| {
-                        ui.label("Nothing to show in 3D until the wall has plates.");
-                    });
-                }
-                (Mode::Plan, _) => {
-                    let faulty: Vec<RingId> = problems.iter().flat_map(rings_of).collect();
-                    let scene = Scene {
-                        snap: self.snap,
-                        faulty: &faulty,
-                        honeycomb: honeycomb.filter(|_| self.show_honeycomb),
-                        plates: plates.filter(|_| self.show_plates),
-                        photo: self.photo.as_ref(),
-                    };
-                    self.canvas
-                        .show(ui, &mut self.wall, &mut self.selection, &scene);
+            .show(ui, |ui| {
+                let has_plates = plan.is_some_and(|plan| plan.plate_count().unwrap_or(0) > 0);
+                match (self.mode, plan) {
+                    (Mode::Solid, Some(plan)) if has_plates => {
+                        self.view3d.show(ui, &self.wall, plan);
+                    }
+                    (Mode::Solid, _) => {
+                        ui.centered_and_justified(|ui| {
+                            ui.label("Nothing to show in 3D until the wall has plates.");
+                        });
+                    }
+                    (Mode::Plan, _) => {
+                        let faulty: Vec<RingId> = problems.iter().flat_map(rings_of).collect();
+                        let shown = plan.filter(|_| self.show_honeycomb);
+                        let (honeycomb, plates) = match shown {
+                            Some(Plan::Honeycomb { layout, plates }) => {
+                                (Some(layout), plates.as_ref().filter(|_| self.show_plates))
+                            }
+                            _ => (None, None),
+                        };
+                        let is_voronoi = matches!(shown, Some(Plan::Voronoi { .. }));
+                        let scene = Scene {
+                            snap: self.snap,
+                            faulty: &faulty,
+                            honeycomb,
+                            plates,
+                            decoration: is_voronoi.then_some(self.decoration.as_slice()),
+                            numbered: self.show_plates,
+                            periodic: self.wall.fill == Fill::Honeycomb,
+                            photo: self.photo.as_ref(),
+                        };
+                        self.canvas
+                            .show(ui, &mut self.wall, &mut self.selection, &scene);
+                    }
                 }
             });
         if self.wall != self.laid_out {
@@ -388,6 +400,26 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(STORAGE_KEY, self.wall.to_json());
     }
+}
+
+/// The plates of a Voronoi decoration cut into triangles to paint.
+fn decoration(plan: &Plan) -> Vec<Drawn> {
+    let Plan::Voronoi {
+        plates: Some(plates),
+        ..
+    } = plan
+    else {
+        return Vec::new();
+    };
+    plates
+        .iter()
+        .map(|plate| Drawn {
+            triangles: plate.material.iter().flat_map(solid::triangles).collect(),
+            middle: plate.middle,
+            bounds: plate.bounds,
+            shade: (plate.block.0 + plate.block.1).rem_euclid(2) as usize,
+        })
+        .collect()
 }
 
 /// The rings a problem is about.
@@ -417,6 +449,9 @@ fn explain(error: &LoadError) -> String {
         LoadError::NotAWall => "This file is not a Honeycomb Wall wall.".to_owned(),
         LoadError::NewerVersion(version) => {
             format!("This file comes from a newer version of the program (format {version}).")
+        }
+        LoadError::BadVoronoi => {
+            "This file describes a Voronoi decoration with a size missing.".to_owned()
         }
         LoadError::BadBed => "This file describes a printer bed with no size.".to_owned(),
         LoadError::BadRing => "This file has an outline of fewer than three points.".to_owned(),

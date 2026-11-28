@@ -5,11 +5,9 @@
 use eframe::egui::mutex::Mutex;
 use eframe::egui::{self, Align2, FontId, PointerButton, Sense, Ui};
 use eframe::glow::{self, HasContext as _};
-use hsw_core::dims::PLATE_THICKNESS;
-use hsw_core::layout::Layout;
-use hsw_core::plates::Plates;
+use hsw_core::mesh::Mesh;
+use hsw_core::plan::Plan;
 use hsw_core::polygon::Bounds;
-use hsw_core::solid;
 use hsw_core::wall::Wall;
 use std::sync::Arc;
 
@@ -183,20 +181,18 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    /// Every plate where it is on the wall, moved so that `centre` is the
-    /// origin: a wall metres from its own origin would lose precision in the
-    /// 32-bit numbers a graphics card works in.
-    pub fn of(wall: &Wall, layout: &Layout, plates: &Plates, centre: [f64; 3]) -> Geometry {
+    /// Solids where they are on the wall, each with its shade, moved so that
+    /// `centre` is the origin: a wall metres from its own origin would lose
+    /// precision in the 32-bit numbers a graphics card works in.
+    pub fn of(solids: &[(Mesh, usize)], centre: [f64; 3]) -> Geometry {
         let mut geometry = Geometry::default();
-        for plate in &plates.plates {
-            let mesh = solid::plate_mesh(wall, layout, plate);
+        for (mesh, shade) in solids {
             let first = (geometry.vertices.len() / 4) as u32;
-            let shade = (plate.block.0 + plate.block.1).rem_euclid(2) as f32;
             for vertex in &mesh.vertices {
                 let moved: [f32; 3] =
                     std::array::from_fn(|axis| (vertex[axis] - centre[axis]) as f32);
                 geometry.vertices.extend(moved);
-                geometry.vertices.push(shade);
+                geometry.vertices.push(*shade as f32);
             }
             let indices = mesh.triangles.iter().flatten().map(|index| first + index);
             geometry.triangles.extend(indices);
@@ -355,6 +351,7 @@ pub struct View3d {
     /// The wall the card's geometry was built from.
     shown: Option<Wall>,
     triangle_count: usize,
+    plate_count: usize,
     /// Set to have the wall faced square on at the next frame.
     face_wall: bool,
 }
@@ -370,6 +367,7 @@ impl View3d {
             renderer,
             shown: None,
             triangle_count: 0,
+            plate_count: 0,
             face_wall: true,
         }
     }
@@ -385,7 +383,7 @@ impl View3d {
         self.face_wall = true;
     }
 
-    pub fn show(&mut self, ui: &mut Ui, wall: &Wall, layout: &Layout, plates: &Plates) {
+    pub fn show(&mut self, ui: &mut Ui, wall: &Wall, plan: &Plan) {
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
         painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
@@ -410,8 +408,10 @@ impl View3d {
         let aspect = rect.width() / rect.height().max(1.0);
         if self.shown.as_ref() != Some(wall) {
             let centre = bounds.centre();
-            let centre = [centre.x, centre.y, PLATE_THICKNESS / 2.0];
-            let geometry = Geometry::of(wall, layout, plates, centre);
+            let centre = [centre.x, centre.y, plan.thickness(wall) / 2.0];
+            let solids = plan.solids(wall);
+            self.plate_count = solids.len();
+            let geometry = Geometry::of(&solids, centre);
             self.triangle_count = geometry.triangle_count();
             renderer.lock().waiting = Some(geometry);
             // A wall of another size is a wall not yet looked at.
@@ -455,8 +455,7 @@ impl View3d {
         let hint = format!(
             "{} plates, {} triangles.  Drag to turn.  Shift + drag to move.  \
              Wheel to zoom.  Double-click to face the wall.",
-            plates.plates.len(),
-            self.triangle_count
+            self.plate_count, self.triangle_count
         );
         let at = rect.left_bottom() + egui::vec2(8.0, -8.0);
         let colour = ui.visuals().text_color();
@@ -473,7 +472,6 @@ impl View3d {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hsw_core::plates::split;
 
     /// Where a point of the world lands in the view: x and y from -1 to 1,
     /// and its depth.
@@ -561,16 +559,10 @@ mod tests {
     #[test]
     fn the_geometry_is_every_plate_centred() {
         let wall = Wall::rectangle(700.0, 500.0);
-        let layout = Layout::of(&wall);
-        let plates = split(&wall, &layout).unwrap();
-        let geometry = Geometry::of(&wall, &layout, &plates, [350.0, 250.0, 4.0]);
-        let meshes: Vec<_> = plates
-            .plates
-            .iter()
-            .map(|plate| solid::plate_mesh(&wall, &layout, plate))
-            .collect();
-        let triangles: usize = meshes.iter().map(|mesh| mesh.triangles.len()).sum();
-        let vertices: usize = meshes.iter().map(|mesh| mesh.vertices.len()).sum();
+        let solids = Plan::of(&wall).solids(&wall);
+        let geometry = Geometry::of(&solids, [350.0, 250.0, 4.0]);
+        let triangles: usize = solids.iter().map(|(mesh, _)| mesh.triangles.len()).sum();
+        let vertices: usize = solids.iter().map(|(mesh, _)| mesh.vertices.len()).sum();
         assert_eq!(geometry.triangle_count(), triangles);
         assert_eq!(geometry.vertices.len(), 4 * vertices);
         assert!(

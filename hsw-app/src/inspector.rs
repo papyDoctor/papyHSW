@@ -6,18 +6,16 @@ use crate::selection::{self, Selection};
 use eframe::egui::{DragValue, Grid, Slider, Ui};
 use hsw_core::Point;
 use hsw_core::hex;
-use hsw_core::layout::{Kind, Layout};
-use hsw_core::plates::Plates;
+use hsw_core::layout::Kind;
+use hsw_core::plan::Plan;
 use hsw_core::polygon::{self, Bounds};
-use hsw_core::wall::{Problem, RingId, Wall};
+use hsw_core::wall::{Fill, Problem, RingId, Wall};
 
 /// What is known about the wall, to show beside it.
 pub struct Facts<'a> {
     pub problems: &'a [Problem],
     /// `None` for a wall with problems.
-    pub honeycomb: Option<&'a Layout>,
-    /// `None` too if the bed is too small for a cell.
-    pub plates: Option<&'a Plates>,
+    pub plan: Option<&'a Plan>,
 }
 
 /// What the inspector remembers between frames.
@@ -54,7 +52,9 @@ impl Inspector {
         let problems = facts.problems;
         match *selection {
             None => {
-                whole_wall(ui, wall, facts.honeycomb, facts.plates);
+                whole_wall(ui, wall);
+                pattern(ui, wall, facts.plan);
+                printer(ui, wall, facts.plan);
                 background(ui, photo);
                 hints(ui);
             }
@@ -126,7 +126,7 @@ impl Inspector {
     }
 }
 
-fn whole_wall(ui: &mut Ui, wall: &mut Wall, honeycomb: Option<&Layout>, plates: Option<&Plates>) {
+fn whole_wall(ui: &mut Ui, wall: &Wall) {
     ui.heading("Wall");
     ui.add_space(8.0);
     Grid::new("wall").num_columns(2).show(ui, |ui| {
@@ -154,38 +154,86 @@ fn whole_wall(ui: &mut Ui, wall: &mut Wall, honeycomb: Option<&Layout>, plates: 
         ui.label(wall.holes.len().to_string());
         ui.end_row();
     });
+}
+
+fn offset(value: &mut f64) -> DragValue<'_> {
+    DragValue::new(value)
+        .speed(0.1)
+        .max_decimals(2)
+        .suffix(" mm")
+}
+
+/// What covers the wall, and its settings.
+fn pattern(ui: &mut Ui, wall: &mut Wall, plan: Option<&Plan>) {
     ui.add_space(12.0);
-    ui.heading("Honeycomb");
+    ui.heading("Pattern");
     ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut wall.fill, Fill::Honeycomb, "Honeycomb")
+            .on_hover_text("The storage wall: cells that take the standard inserts.");
+        ui.selectable_value(&mut wall.fill, Fill::Voronoi, "Voronoi")
+            .on_hover_text("A flat decoration: a web of struts, with no frame.");
+    });
+    ui.add_space(4.0);
     let mut origin = wall.lattice_origin;
-    let shift = |value| {
-        DragValue::new(value)
-            .speed(0.1)
-            .max_decimals(2)
-            .suffix(" mm")
-    };
-    Grid::new("honeycomb").num_columns(2).show(ui, |ui| {
-        let slides = "Slides the whole honeycomb under the outline.";
+    let slides = "Slides the whole pattern under the outline.";
+    Grid::new("pattern").num_columns(2).show(ui, |ui| {
+        if wall.fill == Fill::Voronoi {
+            let settings = &mut wall.voronoi;
+            ui.label("Cell size");
+            ui.add(length(&mut settings.cell_size).range(15.0..=500.0))
+                .on_hover_text("The typical distance across a cell.");
+            ui.end_row();
+            ui.label("Strut width");
+            ui.add(length(&mut settings.strut).speed(0.1).range(0.8..=50.0));
+            ui.end_row();
+            ui.label("Thickness");
+            ui.add(length(&mut settings.thickness).speed(0.1).range(0.4..=50.0));
+            ui.end_row();
+            ui.label("Seed");
+            ui.horizontal(|ui| {
+                ui.add(DragValue::new(&mut settings.seed).speed(0.1))
+                    .on_hover_text("Each number is another scattering of the cells.");
+                if ui.button("Shuffle").clicked() {
+                    settings.seed = settings.seed.wrapping_add(1);
+                }
+            });
+            ui.end_row();
+        }
         ui.label("Offset X");
-        ui.add(shift(&mut origin.x)).on_hover_text(slides);
+        ui.add(offset(&mut origin.x)).on_hover_text(slides);
         ui.end_row();
         ui.label("Offset Y");
-        ui.add(shift(&mut origin.y)).on_hover_text(slides);
+        ui.add(offset(&mut origin.y)).on_hover_text(slides);
         ui.end_row();
-        let count = |kind| match honeycomb {
-            Some(layout) => layout.count(kind).to_string(),
-            None => "—".to_owned(),
-        };
-        ui.label("Whole cells");
-        ui.label(count(Kind::Whole));
-        ui.end_row();
-        ui.label("Cut cells");
-        ui.label(count(Kind::Cut));
-        ui.end_row();
+        match plan {
+            Some(Plan::Honeycomb { layout, .. }) => {
+                ui.label("Whole cells");
+                ui.label(layout.count(Kind::Whole).to_string());
+                ui.end_row();
+                ui.label("Cut cells");
+                ui.label(layout.count(Kind::Cut).to_string());
+                ui.end_row();
+            }
+            Some(Plan::Voronoi { pattern, .. }) => {
+                ui.label("Cells");
+                ui.label(pattern.cells.len().to_string());
+                ui.end_row();
+            }
+            None => {}
+        }
     });
     if origin != wall.lattice_origin {
-        wall.lattice_origin = hex::reduce(origin);
+        // One cell along, a honeycomb looks the same: keep within one cell.
+        wall.lattice_origin = match wall.fill {
+            Fill::Honeycomb => hex::reduce(origin),
+            Fill::Voronoi => origin,
+        };
     }
+}
+
+/// The printer's bed and the plates the wall is split into.
+fn printer(ui: &mut Ui, wall: &mut Wall, plan: Option<&Plan>) {
     ui.add_space(12.0);
     ui.heading("Printer plate");
     ui.add_space(8.0);
@@ -199,11 +247,17 @@ fn whole_wall(ui: &mut Ui, wall: &mut Wall, honeycomb: Option<&Layout>, plates: 
         ui.add(length(&mut wall.bed.depth).range(1.0..=2000.0))
             .on_hover_text(usable);
         ui.end_row();
-        if let Some(plates) = plates {
-            let block = plates.block;
+        if let Some(count) = plan.and_then(Plan::plate_count) {
             ui.label("Printer plates");
-            ui.label(plates.plates.len().to_string());
+            ui.label(count.to_string());
             ui.end_row();
+        }
+        if let Some(Plan::Honeycomb {
+            plates: Some(plates),
+            ..
+        }) = plan
+        {
+            let block = plates.block;
             if let Some(smallest) = plates.plates.iter().map(|p| p.cells.len()).min() {
                 ui.label("Smallest");
                 ui.label(format!("{smallest} cells"))
@@ -222,11 +276,14 @@ fn whole_wall(ui: &mut Ui, wall: &mut Wall, honeycomb: Option<&Layout>, plates: 
             ui.end_row();
         }
     });
-    match plates {
-        Some(plates) if plates.block.turned => {
+    match plan {
+        Some(Plan::Honeycomb {
+            plates: Some(plates),
+            ..
+        }) if plates.block.turned => {
             ui.weak("Plates print turned a quarter turn.");
         }
-        None if honeycomb.is_some() => {
+        Some(plan) if plan.plate_count().is_none() => {
             let warning = "The bed is too small for a single cell.";
             ui.colored_label(ui.visuals().error_fg_color, warning);
         }
@@ -272,7 +329,7 @@ fn hints(ui: &mut Ui) {
         "Double-click an edge to add a point to it.",
         "Click a point or an edge to type its dimensions.",
         "Arrows nudge the selection. Delete removes it.",
-        "Shift + drag slides the honeycomb.",
+        "Shift + drag slides the pattern.",
         "Wheel zooms. Drag empty space to move the view.",
     ] {
         ui.weak(hint);

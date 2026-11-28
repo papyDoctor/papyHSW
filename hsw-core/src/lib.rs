@@ -10,10 +10,12 @@ pub mod hex;
 pub mod import;
 pub mod layout;
 pub mod mesh;
+pub mod plan;
 pub mod plates;
 pub mod polygon;
 pub mod solid;
 pub mod stl;
+pub mod voronoi;
 pub mod wall;
 
 use serde::{Deserialize, Serialize};

@@ -22,6 +22,48 @@ pub struct Wall {
     /// The printer the plates must fit.
     #[serde(default)]
     pub bed: Bed,
+    /// What the wall is covered with.
+    #[serde(default)]
+    pub fill: Fill,
+    /// How the Voronoi decoration is drawn. Kept while the wall is in
+    /// honeycomb, so that switching back and forth loses nothing.
+    #[serde(default)]
+    pub voronoi: Voronoi,
+}
+
+/// What a wall is covered with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fill {
+    /// The storage wall: cells that take the standard inserts.
+    #[default]
+    Honeycomb,
+    /// A flat decoration: a web of struts between scattered points.
+    Voronoi,
+}
+
+/// The settings of the Voronoi decoration, in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Voronoi {
+    /// The typical distance across a cell.
+    pub cell_size: f64,
+    /// The width of the struts between cells.
+    pub strut: f64,
+    /// How thick the decoration is.
+    pub thickness: f64,
+    /// Which of the endless possible scatterings of points this is.
+    pub seed: u32,
+}
+
+impl Default for Voronoi {
+    fn default() -> Self {
+        Voronoi {
+            cell_size: 60.0,
+            strut: 4.0,
+            thickness: 4.0,
+            seed: 1,
+        }
+    }
 }
 
 /// The usable area of a printer's bed, in millimetres.
@@ -73,6 +115,8 @@ pub enum LoadError {
     BadRing,
     /// The printer bed has no size.
     BadBed,
+    /// A setting of the Voronoi decoration is not a positive length.
+    BadVoronoi,
 }
 
 const FORMAT: &str = "honeycomb-wall";
@@ -100,6 +144,8 @@ impl Wall {
             holes,
             lattice_origin: Point::default(),
             bed: Bed::default(),
+            fill: Fill::default(),
+            voronoi: Voronoi::default(),
         }
     }
 
@@ -199,6 +245,10 @@ impl Wall {
         let sized = |side: f64| side.is_finite() && side > 0.0;
         if !(sized(bed.width) && sized(bed.depth)) {
             return Err(LoadError::BadBed);
+        }
+        let v = wall.voronoi;
+        if !(sized(v.cell_size) && sized(v.strut) && sized(v.thickness)) {
+            return Err(LoadError::BadVoronoi);
         }
         if wall.rings().all(|(_, ring)| sound(ring)) && finite(wall.lattice_origin) {
             Ok(wall)
@@ -345,6 +395,8 @@ mod tests {
         let mut wall = attic();
         wall.lattice_origin = p(3.25, -7.5);
         wall.bed.depth = 210.0;
+        wall.fill = Fill::Voronoi;
+        wall.voronoi.seed = 42;
         let json = wall.to_json();
         assert_eq!(Wall::from_json(&json), Ok(wall));
         assert!(json.contains("\"format\": \"honeycomb-wall\""));
@@ -356,7 +408,7 @@ mod tests {
         let json = serde_json::to_string(&Wall::rectangle(2.0, 1.0)).unwrap();
         assert_eq!(
             json,
-            r#"{"outline":[[0.0,0.0],[2.0,0.0],[2.0,1.0],[0.0,1.0]],"holes":[],"lattice_origin":[0.0,0.0],"bed":{"width":250.0,"depth":250.0}}"#
+            r#"{"outline":[[0.0,0.0],[2.0,0.0],[2.0,1.0],[0.0,1.0]],"holes":[],"lattice_origin":[0.0,0.0],"bed":{"width":250.0,"depth":250.0},"fill":"honeycomb","voronoi":{"cell_size":60.0,"strut":4.0,"thickness":4.0,"seed":1}}"#
         );
     }
 
@@ -367,6 +419,8 @@ mod tests {
         let wall = Wall::from_json(json).unwrap();
         assert_eq!(wall.lattice_origin, p(0.0, 0.0));
         assert_eq!((wall.bed.width, wall.bed.depth), (250.0, 250.0));
+        assert_eq!(wall.fill, Fill::Honeycomb);
+        assert_eq!(wall.voronoi, Voronoi::default());
     }
 
     #[test]

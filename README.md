@@ -43,6 +43,18 @@ Rust, for the desktop and, as WebAssembly, for the browser. No Node toolchain.
 - Every plate is a closed solid, exported lying on the bed, room face down,
   as the original plates are printed.
 
+### The Voronoi decoration
+
+The same wall can be covered with a decoration instead of storage cells: a
+flat web of struts between scattered points, chosen under *Pattern* in the
+side panel. Set the size of its cells, the width of its struts, its thickness,
+and a seed that picks one scattering among all the possible ones.
+
+It has no frame: the struts stop at the edge of the wall and round its holes,
+with nothing drawn along them. It is split into plates, shown in 3D and
+exported exactly as the honeycomb is. Plates join along struts, each carrying
+half the width of the struts on its edge.
+
 ### What it does not do
 
 - Arcs: an imported outline must be made of straight segments and Bézier
@@ -102,8 +114,10 @@ trunk build --release --config hsw-app --public-url ./
   cell lattice (`hex`), polygons (`polygon`), the wall document and its JSON
   file (`wall`), the cells a wall has and which of them it cuts (`layout`),
   their split into plates that fit a printer (`plates`), each plate as a
-  watertight solid (`solid`, `mesh`), STL and 3MF files and the numbered
-  assembly plan (`stl`, `export`), outlines read from SVG and DXF (`import`).
+  watertight solid (`solid`, `mesh`), the Voronoi decoration (`voronoi`),
+  what the two have in common once worked out (`plan`), STL and 3MF files
+  and the numbered assembly plan (`stl`, `export`), outlines read from SVG
+  and DXF (`import`).
 - `hsw-app` — the planner itself, in egui: one program for the desktop and
   for the browser.
 

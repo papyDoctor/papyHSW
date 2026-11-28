@@ -98,6 +98,17 @@ enum Drag {
     Slide { press: Point, original: Point },
 }
 
+/// A plate of the Voronoi decoration, ready to paint.
+pub struct Drawn {
+    /// Its struts, as triangles.
+    pub triangles: Vec<[Point; 3]>,
+    /// Where its number goes.
+    pub middle: Point,
+    pub bounds: Bounds,
+    /// 0 or 1, alternating between neighbouring plates.
+    pub shade: usize,
+}
+
 /// What is drawn besides the wall itself, and how it is edited.
 pub struct Scene<'a> {
     /// The grid dragged points land on, in millimetres; zero for none.
@@ -107,6 +118,13 @@ pub struct Scene<'a> {
     pub honeycomb: Option<&'a Layout>,
     /// Drawn only over a honeycomb.
     pub plates: Option<&'a Plates>,
+    /// The Voronoi decoration, in place of a honeycomb.
+    pub decoration: Option<&'a [Drawn]>,
+    /// Whether the decoration's plates are told apart and numbered.
+    pub numbered: bool,
+    /// Whether sliding the pattern by one cell changes nothing, as is true
+    /// of the honeycomb: the offset is then kept within one cell.
+    pub periodic: bool,
     /// Drawn under everything.
     pub photo: Option<&'a Photo>,
 }
@@ -201,7 +219,12 @@ impl Canvas {
                 Some(Drag::Slide { press, original }) => {
                     if let Some(pos) = response.interact_pointer_pos() {
                         let by = view.to_wall(rect, pos) - *press;
-                        wall.lattice_origin = hex::reduce(*original + by);
+                        let slid = *original + by;
+                        wall.lattice_origin = if scene.periodic {
+                            hex::reduce(slid)
+                        } else {
+                            slid
+                        };
                     }
                 }
                 None => {}
@@ -295,6 +318,9 @@ impl Painting<'_> {
             );
         }
         self.grid();
+        if let Some(decoration) = scene.decoration {
+            self.decoration(decoration, scene.numbered);
+        }
         if let Some(layout) = scene.honeycomb {
             self.honeycomb(layout, scene.plates);
             if let Some(plates) = scene.plates {
@@ -432,6 +458,41 @@ impl Painting<'_> {
             }
         }
         self.painter.add(openings);
+    }
+
+    /// The struts of the Voronoi decoration. With `numbered`, neighbouring
+    /// plates alternate between two shades and each carries its number.
+    fn decoration(&self, plates: &[Drawn], numbered: bool) {
+        let shades = [0.85, 0.5].map(|shade| self.palette.accent.gamma_multiply(shade));
+        let mut struts = egui::Mesh::default();
+        for plate in plates {
+            let (low, high) = (self.screen(plate.bounds.min), self.screen(plate.bounds.max));
+            if !self.rect.intersects(Rect::from_two_pos(low, high)) {
+                continue;
+            }
+            let colour = shades[if numbered { plate.shade } else { 0 }];
+            for triangle in &plate.triangles {
+                let first = struts.vertices.len() as u32;
+                for &corner in triangle {
+                    struts.colored_vertex(self.screen(corner), colour);
+                }
+                struts.add_triangle(first, first + 1, first + 2);
+            }
+        }
+        self.painter.add(struts);
+        if !numbered {
+            return;
+        }
+        for (index, plate) in plates.iter().enumerate() {
+            let (low, high) = (self.screen(plate.bounds.min), self.screen(plate.bounds.max));
+            if high.x - low.x >= SMALLEST_NUMBERED && low.y - high.y >= SMALLEST_NUMBERED {
+                let font = FontId::proportional(15.0);
+                let number = (index + 1).to_string();
+                let at = self.screen(plate.middle);
+                self.painter
+                    .text(at, Align2::CENTER_CENTER, number, font, self.palette.ink);
+            }
+        }
     }
 
     /// The zigzag where one plate ends and the next begins, and each plate's
@@ -649,6 +710,9 @@ mod tests {
                     faulty: &[],
                     honeycomb: None,
                     plates: None,
+                    decoration: None,
+                    numbered: false,
+                    periodic: true,
                     photo: None,
                 };
                 self.canvas
