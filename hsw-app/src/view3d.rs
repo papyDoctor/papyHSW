@@ -363,7 +363,7 @@ impl View3d {
     pub fn new(gl: Option<&glow::Context>) -> Self {
         let renderer = match gl {
             Some(gl) => Renderer::new(gl).map(|renderer| Arc::new(Mutex::new(renderer))),
-            None => Err("pas de contexte OpenGL".to_owned()),
+            None => Err("no OpenGL context".to_owned()),
         };
         Self {
             camera: Camera::facing(1000.0, 1000.0, 1.0),
@@ -392,7 +392,7 @@ impl View3d {
         let renderer = match &self.renderer {
             Ok(renderer) => renderer.clone(),
             Err(reason) => {
-                let text = format!("La vue 3D n'est pas disponible : {reason}");
+                let text = format!("The 3D view is not available: {reason}");
                 let colour = ui.visuals().error_fg_color;
                 painter.text(
                     rect.center(),
@@ -453,8 +453,8 @@ impl View3d {
             })),
         });
         let hint = format!(
-            "{} plaques, {} triangles.  Glisser : tourner.  Maj + glisser : déplacer.  \
-             Molette : zoom.  Double-clic : revenir de face.",
+            "{} plates, {} triangles.  Drag to turn.  Shift + drag to move.  \
+             Wheel to zoom.  Double-click to face the wall.",
             plates.plates.len(),
             self.triangle_count
         );

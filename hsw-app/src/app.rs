@@ -19,10 +19,10 @@ use wall::{LoadError, Problem, RingId, Wall, rectangle};
 
 /// Where the wall is kept between sessions.
 const STORAGE_KEY: &str = "wall";
-const FILE_NAME: &str = "mur.json";
-const THREE_MF_NAME: &str = "mur-3mf.zip";
-const STL_NAME: &str = "mur-stl.zip";
-const PLAN_NAME: &str = "plan-de-montage.svg";
+const FILE_NAME: &str = "wall.json";
+const THREE_MF_NAME: &str = "wall-3mf.zip";
+const STL_NAME: &str = "wall-stl.zip";
+const PLAN_NAME: &str = "assembly-plan.svg";
 /// The snap steps on offer, in millimetres. Zero is no snapping.
 const SNAP_STEPS: [f64; 6] = [0.0, 1.0, 5.0, 10.0, 50.0, 100.0];
 /// The side of a newly added hole.
@@ -71,7 +71,7 @@ fn blank_wall() -> Wall {
 
 fn snap_name(step: f64) -> String {
     if step == 0.0 {
-        "aucune".to_owned()
+        "none".to_owned()
     } else {
         format!("{step} mm")
     }
@@ -168,7 +168,7 @@ impl App {
                 let wall = wall.expect("a wall has an outline");
                 Photo::load(ctx, &opened.bytes, wall)
                     .map(|photo| self.photo = Some(photo))
-                    .map_err(|error| format!("Image illisible : {error}"))
+                    .map_err(|error| format!("Unreadable picture: {error}"))
             }
         };
         self.complaint = result.err();
@@ -216,42 +216,36 @@ impl App {
         ui.horizontal(|ui| {
             let printable = self.plates.as_ref().is_some_and(|p| !p.plates.is_empty())
                 && self.wall.problems().is_empty();
-            ui.menu_button("Fichier", |ui| {
-                if ui.button("Nouveau").clicked() {
+            ui.menu_button("File", |ui| {
+                if ui.button("New").clicked() {
                     self.replace_wall(blank_wall());
                 }
-                if ui.button("Ouvrir…").clicked() {
+                if ui.button("Open…").clicked() {
                     self.files.open(ui.ctx(), Kind::Wall);
                 }
-                if ui.button("Enregistrer…").clicked() {
+                if ui.button("Save…").clicked() {
                     let json = self.wall.to_json().into_bytes();
                     self.files.save(ui.ctx(), FILE_NAME, json);
                 }
                 ui.separator();
-                if ui.button("Importer un contour (SVG, DXF)…").clicked() {
+                if ui.button("Import an outline (SVG, DXF)…").clicked() {
                     self.files.open(ui.ctx(), Kind::Outline);
                 }
-                if ui.button("Photo de fond (JPEG, PNG)…").clicked() {
+                if ui.button("Background photo (JPEG, PNG)…").clicked() {
                     self.files.open(ui.ctx(), Kind::Photo);
                 }
             });
             ui.add_enabled_ui(printable, |ui| {
-                ui.menu_button("Exporter", |ui| {
-                    if ui
-                        .button("3MF : un fichier par plaque, dans un zip…")
-                        .clicked()
-                    {
+                ui.menu_button("Export", |ui| {
+                    if ui.button("3MF: one file per plate, in a zip…").clicked() {
                         let file = export::three_mf_archive(&self.parts());
                         self.files.save(ui.ctx(), THREE_MF_NAME, file);
                     }
-                    if ui
-                        .button("STL : un fichier par plaque, dans un zip…")
-                        .clicked()
-                    {
+                    if ui.button("STL: one file per plate, in a zip…").clicked() {
                         let file = export::stl_archive(&self.parts());
                         self.files.save(ui.ctx(), STL_NAME, file);
                     }
-                    if ui.button("Plan de montage numéroté (SVG)…").clicked() {
+                    if ui.button("Numbered assembly plan (SVG)…").clicked() {
                         let layout = Layout::of(&self.wall);
                         if let Some(plates) = plates::split(&self.wall, &layout) {
                             let plan = export::assembly_plan(&self.wall, &layout, &plates);
@@ -261,31 +255,31 @@ impl App {
                 });
             });
             ui.separator();
-            let undo = ui.add_enabled(self.history.can_undo(), egui::Button::new("Annuler"));
+            let undo = ui.add_enabled(self.history.can_undo(), egui::Button::new("Undo"));
             if undo.clicked() {
                 self.undo();
             }
-            let redo = ui.add_enabled(self.history.can_redo(), egui::Button::new("Rétablir"));
+            let redo = ui.add_enabled(self.history.can_redo(), egui::Button::new("Redo"));
             if redo.clicked() {
                 self.redo();
             }
             ui.separator();
-            if ui.button("Ajouter un trou").clicked() {
+            if ui.button("Add a hole").clicked() {
                 self.add_hole();
             }
-            if ui.button("Cadrer").clicked() {
+            if ui.button("Fit").clicked() {
                 self.canvas.frame_wall = true;
                 self.view3d.face_wall();
             }
             ui.separator();
             ui.selectable_value(&mut self.mode, Mode::Plan, "2D");
             ui.selectable_value(&mut self.mode, Mode::Solid, "3D");
-            ui.checkbox(&mut self.show_honeycomb, "Nid d'abeille");
+            ui.checkbox(&mut self.show_honeycomb, "Honeycomb");
             ui.add_enabled_ui(self.show_honeycomb, |ui| {
-                ui.checkbox(&mut self.show_plates, "Plaques");
+                ui.checkbox(&mut self.show_plates, "Printer plate");
             });
             ui.separator();
-            ui.label("Aimantation");
+            ui.label("Snap");
             egui::ComboBox::from_id_salt("snap")
                 .selected_text(snap_name(self.snap))
                 .show_ui(ui, |ui| {
@@ -304,7 +298,7 @@ impl App {
                 ui.monospace(format!("x {}   y {}", millimetres(p.x), millimetres(p.y)));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.weak(format!("grille {} mm", self.canvas.view.grid_step()));
+                ui.weak(format!("grid {} mm", self.canvas.view.grid_step()));
             });
         });
     }
@@ -358,7 +352,7 @@ impl eframe::App for App {
                 }
                 (Mode::Solid, None) => {
                     ui.centered_and_justified(|ui| {
-                        ui.label("Rien à montrer en 3D tant que le mur n'a pas de plaques.");
+                        ui.label("Nothing to show in 3D until the wall has plates.");
                     });
                 }
                 (Mode::Plan, _) => {
@@ -407,26 +401,24 @@ fn rings_of(problem: &Problem) -> Vec<RingId> {
 
 fn explain_import(error: &ImportError) -> String {
     match error {
-        ImportError::Unreadable(detail) => format!("Dessin illisible : {detail}"),
+        ImportError::Unreadable(detail) => format!("Unreadable drawing: {detail}"),
         ImportError::Unsupported(what) => {
-            format!("Ce dessin utilise ce que l'import ne sait pas lire : {what}.")
+            format!("This drawing uses something the import cannot read: {what}.")
         }
         ImportError::NoShape => {
-            "Ce dessin ne contient aucune forme fermée faite de segments.".to_owned()
+            "This drawing has no closed shape made of straight segments.".to_owned()
         }
     }
 }
 
 fn explain(error: &LoadError) -> String {
     match error {
-        LoadError::Unreadable(detail) => format!("Fichier illisible : {detail}"),
-        LoadError::NotAWall => "Ce fichier n'est pas un mur Honeycomb Wall.".to_owned(),
+        LoadError::Unreadable(detail) => format!("Unreadable file: {detail}"),
+        LoadError::NotAWall => "This file is not a Honeycomb Wall wall.".to_owned(),
         LoadError::NewerVersion(version) => {
-            format!("Ce fichier vient d'une version plus récente du programme (format {version}).")
+            format!("This file comes from a newer version of the program (format {version}).")
         }
-        LoadError::BadBed => {
-            "Ce fichier décrit un plateau d'impression sans dimensions.".to_owned()
-        }
-        LoadError::BadRing => "Ce fichier contient un contour de moins de trois points.".to_owned(),
+        LoadError::BadBed => "This file describes a printer bed with no size.".to_owned(),
+        LoadError::BadRing => "This file has an outline of fewer than three points.".to_owned(),
     }
 }

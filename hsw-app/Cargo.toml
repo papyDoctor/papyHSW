@@ -3,6 +3,7 @@ name = "hsw-app"
 description = "The Honeycomb Storage Wall planner: native and WebAssembly."
 edition.workspace = true
 version.workspace = true
+license.workspace = true
 
 [dependencies]
 hsw-core = { path = "../hsw-core" }

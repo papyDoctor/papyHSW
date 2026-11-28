@@ -371,9 +371,9 @@ impl Painting<'_> {
         let high = self.view.to_wall(self.rect, self.rect.right_top());
         let lines = |from: f64, to: f64| (from / step).ceil() as i64..=(to / step).floor() as i64;
         let strength = |n: i64| match n {
-            0 => 0.35,
-            n if n % 10 == 0 => 0.14,
-            _ => 0.06,
+            0 => 0.45,
+            n if n % 10 == 0 => 0.22,
+            _ => 0.11,
         };
         let stroke = |n: i64| Stroke::new(1.0, self.palette.faint.gamma_multiply(strength(n)));
         for n in lines(low.x, high.x) {

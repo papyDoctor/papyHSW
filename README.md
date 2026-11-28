@@ -1,10 +1,96 @@
 # honeycomb-wall
 
-A planner for a Honeycomb Storage Wall of arbitrary shape (an attic wall, say):
-draw the wall in 2D, get printable plates that follow its outline and accept
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-2024_edition-orange.svg?logo=rust)](https://www.rust-lang.org)
+[![WebAssembly](https://img.shields.io/badge/runs_in-WebAssembly-654ff0.svg?logo=webassembly&logoColor=white)](https://webassembly.org)
+[![Built with egui](https://img.shields.io/badge/built_with-egui-4a90d9.svg)](https://github.com/emilk/egui)
+
+A planner for a
+[Honeycomb Storage Wall](https://www.printables.com/model/152592-honeycomb-storage-wall)
+of any shape: an attic wall under a sloping roof, a wall round a window.
+Draw the wall, and get printable plates that follow its outline and accept
 the standard inserts, hooks and shelves.
 
-Rust, native and WebAssembly. No Node toolchain.
+Rust, for the desktop and, as WebAssembly, for the browser. No Node toolchain.
+
+## What it does
+
+1. **Draw the wall** in 2D: a polygon with polygonal holes. Drag points and
+   edges, or type lengths and angles. Trace over a photograph, or import the
+   outline from an SVG or DXF drawing.
+2. **Lay the honeycomb** over it. Cells wholly on the wall are standard
+   cells; cells the wall cuts are shown apart. Slide the honeycomb under the
+   outline to choose what gets cut.
+3. **Split it into plates** that fit your printer's bed (250 × 250 mm unless
+   you say otherwise). Plates join along the same zigzag as the original
+   ones.
+4. **Look at it** in 3D.
+5. **Export** one STL or 3MF file per plate, and a numbered plan of where
+   each one goes.
+
+### What comes out
+
+- A whole cell has the standard stepped bore, measured from the designer's
+  own meshes, so it takes the standard inserts.
+- A cell the wall cuts cannot take an insert. It gets a plain opening, with
+  a 1.6 mm wall left along the edge of the wall.
+- A piece holding less wall than one cell is a scrap and is left out: that
+  corner of the wall stays bare.
+- Every plate is a closed solid, exported lying on the bed, room face down,
+  as the original plates are printed.
+
+### What it does not do
+
+- Arcs: an imported outline must be made of straight segments and Bézier
+  curves. Arcs in an SVG path are refused; arcs in a DXF are ignored.
+- The photograph is not saved with the wall, and its perspective is not
+  corrected.
+- Mounting hardware and inserts are not part of it: use the original ones.
+
+## Using it
+
+| To | Do |
+|---|---|
+| Move a point, an edge or a hole | Drag it |
+| Add a point | Double-click an edge |
+| Set a length or an angle | Click an edge and type in the side panel |
+| Remove a point or a hole | Select it and press Delete |
+| Nudge the selection | Arrow keys |
+| Slide the honeycomb | Shift + drag, or the two offsets in the side panel |
+| Move the view | Drag empty space |
+| Zoom | Wheel or pinch |
+| Undo, redo | Ctrl/Cmd + Z, Shift + Ctrl/Cmd + Z |
+
+In 3D: drag to turn, Shift + drag to move, wheel to zoom, double-click to
+face the wall again.
+
+A wall is saved as a small JSON file (File > Save). The last wall is also
+kept and reopened at the next launch.
+
+## Building
+
+```sh
+cargo test
+cargo clippy --all-targets
+cargo run --release -p hsw-app       # desktop
+trunk serve --config hsw-app         # browser, on http://127.0.0.1:8080
+```
+
+The browser version needs [trunk](https://trunkrs.dev) and the
+`wasm32-unknown-unknown` target. `eframe` is held at 0.35, the last version
+that builds with Rust 1.92.
+
+### Publishing on GitHub Pages
+
+`.github/workflows/pages.yml` tests, builds and publishes the browser version
+on every push to `main`. Once, in the repository's settings: Pages > Source >
+**GitHub Actions**.
+
+To build the same files by hand, into `hsw-app/dist`:
+
+```sh
+trunk build --release --config hsw-app --public-url ./
+```
 
 ## Layout
 
@@ -17,35 +103,26 @@ Rust, native and WebAssembly. No Node toolchain.
 - `hsw-app` — the planner itself, in egui: one program for the desktop and
   for the browser.
 
-## Commands
-
-```sh
-cargo test
-cargo clippy --all-targets
-cargo run -p hsw-app                 # desktop
-trunk serve --config hsw-app         # browser, on http://127.0.0.1:8080
-```
-
 ## Compatibility
 
 The dimensions in `hsw-core/src/dims.rs` are what make a plate compatible with
 the published accessories. `hsw-core/tests/reference.rs` re-measures every one
-of them from the original meshes in `hsw-core/tests/fixtures/`, and proves from
-the insert which face of a plate goes against the wall.
+of them from the original meshes in `hsw-core/tests/fixtures/`, proves from
+the insert which face of a plate goes against the wall, and checks that a
+generated plate has the size and the volume of the designer's own.
 
-Those three STL files are the work of the Honeycomb Storage Wall's designer
-([Printables model 152592](https://www.printables.com/model/152592)). Check
-that listing's licence before publishing this repository with them in it.
+## Credits
 
-## Roadmap
+The Honeycomb Storage Wall is the work of **RostaP**:
+[Honeycomb Storage Wall on Printables](https://www.printables.com/model/152592-honeycomb-storage-wall).
+The system, its dimensions and every insert, hook and shelf that fits it are
+theirs. This program only works out plates of other shapes that stay
+compatible with them.
 
-0. Measured foundation: dimensions, lattice, reference tests. **Done.**
-1. 2D editor for the wall outline (egui): polygon, typed lengths, holes.
-   **Done.**
-2. The honeycomb inside the outline: whole, cut and outside cells.
-   **Done.**
-3. Splitting into plates that fit a printer bed. **Done.**
-4. Watertight meshes, STL and 3MF export. **Done.**
-5. 3D view, display only. **Done.**
-6. A photograph to trace over, outlines imported from SVG and DXF, a
-   numbered assembly plan. **Done.**
+## Licence
+
+The code of this repository is under the [MIT licence](LICENSE).
+
+That does not cover the three STL files in `hsw-core/tests/fixtures/`, which
+are RostaP's own meshes, kept here as the reference the tests measure
+against. They remain under the licence of the Printables listing above.

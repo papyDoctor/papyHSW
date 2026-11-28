@@ -37,8 +37,8 @@ fn length(value: &mut f64) -> DragValue<'_> {
 
 fn ring_name(ring: RingId) -> String {
     match ring {
-        RingId::Outline => "Contour".to_owned(),
-        RingId::Hole(index) => format!("Trou {}", index + 1),
+        RingId::Outline => "Outline".to_owned(),
+        RingId::Hole(index) => format!("Hole {}", index + 1),
     }
 }
 
@@ -70,14 +70,14 @@ impl Inspector {
             && selection::can_delete(wall, selected)
         {
             ui.add_space(8.0);
-            if ui.button("Supprimer").clicked() {
+            if ui.button("Delete").clicked() {
                 selection::delete(wall, selected);
                 *selection = None;
             }
         }
         if !problems.is_empty() {
             ui.separator();
-            ui.strong("À corriger");
+            ui.strong("To fix");
             for problem in problems {
                 ui.colored_label(ui.visuals().error_fg_color, describe(*problem));
             }
@@ -86,7 +86,7 @@ impl Inspector {
 
     /// Returns a new selection if the edge was split.
     fn edge(&mut self, ui: &mut Ui, wall: &mut Wall, ring: RingId, i: usize) -> Option<Selection> {
-        ui.heading("Arête");
+        ui.heading("Edge");
         ui.weak(ring_name(ring));
         ui.add_space(8.0);
         let points = wall.ring_mut(ring);
@@ -96,17 +96,17 @@ impl Inspector {
         let mut angle = polygon::direction(points[fixed], points[moving]);
         let mut edited = false;
         Grid::new("edge").num_columns(2).show(ui, |ui| {
-            ui.label("Longueur");
+            ui.label("Length");
             edited |= ui.add(length(&mut span).range(0.1..=f64::MAX)).changed();
             ui.end_row();
             ui.label("Angle");
             let degrees = DragValue::new(&mut angle).speed(0.5).max_decimals(2);
             edited |= ui
                 .add(degrees.suffix("°"))
-                .on_hover_text("Par rapport à l'horizontale : 0° vers la droite, 90° vers le haut.")
+                .on_hover_text("From the horizontal: 0° points right, 90° points up.")
                 .changed();
             ui.end_row();
-            ui.label("Extrémité fixe");
+            ui.label("Fixed end");
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.b_is_fixed, false, "A");
                 ui.selectable_value(&mut self.b_is_fixed, true, "B");
@@ -117,7 +117,7 @@ impl Inspector {
             points[moving] = polygon::polar(points[fixed], span, angle);
         }
         ui.add_space(8.0);
-        ui.button("Ajouter un sommet au milieu").clicked().then(|| {
+        ui.button("Add a point in the middle").clicked().then(|| {
             let (start, end) = (points[a], points[b]);
             let middle = Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0);
             points.insert(a + 1, middle);
@@ -127,35 +127,35 @@ impl Inspector {
 }
 
 fn whole_wall(ui: &mut Ui, wall: &mut Wall, honeycomb: Option<&Layout>, plates: Option<&Plates>) {
-    ui.heading("Mur");
+    ui.heading("Wall");
     ui.add_space(8.0);
     Grid::new("wall").num_columns(2).show(ui, |ui| {
         if let Some(bounds) = Bounds::of(wall.outline.iter().copied()) {
-            ui.label("Largeur");
+            ui.label("Width");
             ui.label(format!("{} mm", millimetres(bounds.width())));
             ui.end_row();
-            ui.label("Hauteur");
+            ui.label("Height");
             ui.label(format!("{} mm", millimetres(bounds.height())));
             ui.end_row();
         }
-        ui.label("Surface");
+        ui.label("Area");
         ui.label(format!("{:.2} m²", wall.area() / 1e6));
         ui.end_row();
-        ui.label("Périmètre");
+        ui.label("Perimeter");
         ui.label(format!(
             "{} mm",
             millimetres(polygon::perimeter(&wall.outline))
         ));
         ui.end_row();
-        ui.label("Sommets");
+        ui.label("Points");
         ui.label(wall.outline.len().to_string());
         ui.end_row();
-        ui.label("Trous");
+        ui.label("Holes");
         ui.label(wall.holes.len().to_string());
         ui.end_row();
     });
     ui.add_space(12.0);
-    ui.heading("Nid d'abeille");
+    ui.heading("Honeycomb");
     ui.add_space(8.0);
     let mut origin = wall.lattice_origin;
     let shift = |value| {
@@ -165,21 +165,21 @@ fn whole_wall(ui: &mut Ui, wall: &mut Wall, honeycomb: Option<&Layout>, plates: 
             .suffix(" mm")
     };
     Grid::new("honeycomb").num_columns(2).show(ui, |ui| {
-        let slides = "Fait glisser tout le nid d'abeille sous le contour.";
-        ui.label("Décalage X");
+        let slides = "Slides the whole honeycomb under the outline.";
+        ui.label("Offset X");
         ui.add(shift(&mut origin.x)).on_hover_text(slides);
         ui.end_row();
-        ui.label("Décalage Y");
+        ui.label("Offset Y");
         ui.add(shift(&mut origin.y)).on_hover_text(slides);
         ui.end_row();
         let count = |kind| match honeycomb {
             Some(layout) => layout.count(kind).to_string(),
             None => "—".to_owned(),
         };
-        ui.label("Cellules entières");
+        ui.label("Whole cells");
         ui.label(count(Kind::Whole));
         ui.end_row();
-        ui.label("Cellules coupées");
+        ui.label("Cut cells");
         ui.label(count(Kind::Cut));
         ui.end_row();
     });
@@ -187,31 +187,31 @@ fn whole_wall(ui: &mut Ui, wall: &mut Wall, honeycomb: Option<&Layout>, plates: 
         wall.lattice_origin = hex::reduce(origin);
     }
     ui.add_space(12.0);
-    ui.heading("Plaques");
+    ui.heading("Printer plate");
     ui.add_space(8.0);
     Grid::new("plates").num_columns(2).show(ui, |ui| {
-        let usable = "Surface utile du plateau d'impression.";
-        ui.label("Plateau, largeur");
+        let usable = "The usable area of the printer bed.";
+        ui.label("Bed width");
         ui.add(length(&mut wall.bed.width).range(1.0..=2000.0))
             .on_hover_text(usable);
         ui.end_row();
-        ui.label("Plateau, profondeur");
+        ui.label("Bed depth");
         ui.add(length(&mut wall.bed.depth).range(1.0..=2000.0))
             .on_hover_text(usable);
         ui.end_row();
         if let Some(plates) = plates {
             let block = plates.block;
-            ui.label("Plaques");
+            ui.label("Printer plates");
             ui.label(plates.plates.len().to_string());
             ui.end_row();
             if let Some(smallest) = plates.plates.iter().map(|p| p.cells.len()).min() {
-                ui.label("La plus petite");
-                ui.label(format!("{smallest} cellules"))
-                    .on_hover_text("Cellules entières et coupées confondues.");
+                ui.label("Smallest");
+                ui.label(format!("{smallest} cells"))
+                    .on_hover_text("Whole and cut cells together.");
                 ui.end_row();
             }
-            ui.label("Plaque entière");
-            ui.label(format!("{} × {} cellules", block.columns, block.rows));
+            ui.label("Full plate");
+            ui.label(format!("{} × {} cells", block.columns, block.rows));
             ui.end_row();
             ui.label("");
             ui.label(format!(
@@ -224,10 +224,10 @@ fn whole_wall(ui: &mut Ui, wall: &mut Wall, honeycomb: Option<&Layout>, plates: 
     });
     match plates {
         Some(plates) if plates.block.turned => {
-            ui.weak("Les plaques s'impriment tournées d'un quart de tour.");
+            ui.weak("Plates print turned a quarter turn.");
         }
         None if honeycomb.is_some() => {
-            let warning = "Le plateau est trop petit pour une seule cellule.";
+            let warning = "The bed is too small for a single cell.";
             ui.colored_label(ui.visuals().error_fg_color, warning);
         }
         _ => {}
@@ -240,27 +240,27 @@ fn background(ui: &mut Ui, photo: &mut Option<Photo>) {
         return;
     };
     ui.add_space(12.0);
-    ui.heading("Photo de fond");
+    ui.heading("Background photo");
     ui.add_space(8.0);
     Grid::new("photo").num_columns(2).show(ui, |ui| {
-        ui.label("Largeur");
+        ui.label("Width");
         ui.add(length(&mut shown.width).range(1.0..=100_000.0))
-            .on_hover_text("Largeur de la photo sur le mur : c'est son échelle.");
+            .on_hover_text("How wide the photo is on the wall: this is its scale.");
         ui.end_row();
         ui.label("X");
         ui.add(length(&mut shown.corner.x))
-            .on_hover_text("Bord gauche de la photo.");
+            .on_hover_text("Left edge of the photo.");
         ui.end_row();
         ui.label("Y");
         ui.add(length(&mut shown.corner.y))
-            .on_hover_text("Bord bas de la photo.");
+            .on_hover_text("Bottom edge of the photo.");
         ui.end_row();
-        ui.label("Opacité");
+        ui.label("Opacity");
         ui.add(Slider::new(&mut shown.opacity, 0.0..=1.0).show_value(false));
         ui.end_row();
     });
     ui.add_space(8.0);
-    if ui.button("Retirer la photo").clicked() {
+    if ui.button("Remove the photo").clicked() {
         *photo = None;
     }
 }
@@ -268,19 +268,19 @@ fn background(ui: &mut Ui, photo: &mut Option<Photo>) {
 fn hints(ui: &mut Ui) {
     ui.add_space(12.0);
     for hint in [
-        "Glisser un sommet, une arête ou un trou pour le déplacer.",
-        "Double-clic sur une arête : y ajouter un sommet.",
-        "Cliquer un sommet ou une arête pour saisir ses cotes.",
-        "Flèches : décaler la sélection. Suppr : la supprimer.",
-        "Maj + glisser : faire glisser le nid d'abeille.",
-        "Molette : zoom. Glisser dans le vide : déplacer la vue.",
+        "Drag a point, an edge or a hole to move it.",
+        "Double-click an edge to add a point to it.",
+        "Click a point or an edge to type its dimensions.",
+        "Arrows nudge the selection. Delete removes it.",
+        "Shift + drag slides the honeycomb.",
+        "Wheel zooms. Drag empty space to move the view.",
     ] {
         ui.weak(hint);
     }
 }
 
 fn vertex(ui: &mut Ui, wall: &mut Wall, ring: RingId, i: usize) {
-    ui.heading("Sommet");
+    ui.heading("Point");
     ui.weak(ring_name(ring));
     ui.add_space(8.0);
     let points = wall.ring_mut(ring);
@@ -291,7 +291,7 @@ fn vertex(ui: &mut Ui, wall: &mut Wall, ring: RingId, i: usize) {
         ui.label("Y");
         ui.add(length(&mut points[i].y));
         ui.end_row();
-        ui.label("Angle intérieur");
+        ui.label("Interior angle");
         ui.label(format!("{:.1}°", polygon::interior_angle(points, i)));
         ui.end_row();
     });
@@ -308,16 +308,16 @@ fn hole(ui: &mut Ui, wall: &mut Wall, index: usize) {
     Grid::new("hole").num_columns(2).show(ui, |ui| {
         ui.label("X");
         ui.add(length(&mut corner.x))
-            .on_hover_text("Bord gauche du trou.");
+            .on_hover_text("Left edge of the hole.");
         ui.end_row();
         ui.label("Y");
         ui.add(length(&mut corner.y))
-            .on_hover_text("Bord bas du trou.");
+            .on_hover_text("Bottom edge of the hole.");
         ui.end_row();
-        ui.label("Largeur");
+        ui.label("Width");
         ui.label(format!("{} mm", millimetres(bounds.width())));
         ui.end_row();
-        ui.label("Hauteur");
+        ui.label("Height");
         ui.label(format!("{} mm", millimetres(bounds.height())));
         ui.end_row();
     });
@@ -332,14 +332,19 @@ fn hole(ui: &mut Ui, wall: &mut Wall, index: usize) {
 fn describe(problem: Problem) -> String {
     match problem {
         Problem::RepeatedPoint(ring) => {
-            format!("{} : deux sommets voisins sont confondus.", ring_name(ring))
+            format!("{}: two neighbouring points coincide.", ring_name(ring))
         }
         Problem::SelfTouching(ring) => {
-            format!("{} : le tracé se croise ou se touche.", ring_name(ring))
+            format!(
+                "{}: the outline crosses or touches itself.",
+                ring_name(ring)
+            )
         }
-        Problem::HoleNotInside(index) => format!("Trou {} : il sort du mur.", index + 1),
+        Problem::HoleNotInside(index) => {
+            format!("Hole {}: it is not wholly inside the wall.", index + 1)
+        }
         Problem::HolesTouch(first, second) => format!(
-            "Trous {} et {} : ils se chevauchent ou se touchent.",
+            "Holes {} and {}: they overlap or touch.",
             first + 1,
             second + 1
         ),
