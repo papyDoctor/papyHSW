@@ -127,6 +127,12 @@ compatible with them.
 
 The code of this repository is under the [MIT licence](LICENSE).
 
-That does not cover the three STL files in `hsw-core/tests/fixtures/`, which
-are RostaP's own meshes, kept here as the reference the tests measure
-against. They remain under the licence of the Printables listing above.
+That does not cover the three STL files in `hsw-core/tests/fixtures/`. They
+are RostaP's meshes, kept here as the reference the tests measure against,
+and they are under
+[Creative Commons Attribution-NonCommercial 4.0](https://creativecommons.org/licenses/by-nc/4.0/),
+the licence of the Printables listing above.
+
+The same licence governs the Honeycomb Storage Wall design itself. A plate
+this program generates reproduces that design's cell, so treat what you
+print as a remix of RostaP's work: credit them, and do not sell it.
